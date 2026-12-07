@@ -119,6 +119,22 @@ CLAIM_TYPES: Mapping[str, Tuple[str, ...]] = MappingProxyType({
     "task_expresses_universal_coverage": ("source",),
     # Sec. 7, the conflict-checking example.
     "grouping_clause_present": ("block", "present"),
+    # Phase 1.4 additions, needed before the Sec. 9 probe can be run at all.
+    #
+    # Sec. 9 F3a. binding_deficit is stated relative to a reference block that
+    # binds the outer alias, but most Spider references for this family are
+    # NOT IN, whose block is uncorrelated by design -- so binding_deficit is
+    # verified FALSE on them however wrong the submission is. The defect is
+    # better stated without the reference: an EXISTS whose block references
+    # nothing outside itself has the same truth value for every outer row.
+    "uncorrelated_existential": ("student_block",),
+    # Sec. 6.1 TCB, "counterexample discrimination", verbatim: instance D* is
+    # constraint-valid and q_s, q_r diverge on it. The generic form of
+    # unmatched_key_counterexample, which F3b's obligation in Sec. 8.1 needs.
+    "instance_discriminates": ("instance",),
+    # Sec. 9 F3c, and Table 3's join rows: the student block joins a table the
+    # reference does not use.
+    "extraneous_join": ("student_block", "table"),
 })
 
 # Sec. 7.3 constrains a repair by edit location and edit budget. The draft names
@@ -126,6 +142,8 @@ CLAIM_TYPES: Mapping[str, Tuple[str, ...]] = MappingProxyType({
 REPAIR_TYPES: Mapping[str, Tuple[str, ...]] = MappingProxyType({
     "add_correlation": ("target_block", "candidate_predicate"),
     "replace_predicate": ("target_block", "student_predicate", "candidate_predicate"),
+    # Phase 1.4, for F3c: drop one joined table and its join condition.
+    "remove_join": ("target_block", "table"),
 })
 
 RECOMMENDATIONS = ("accept", "abstain")
