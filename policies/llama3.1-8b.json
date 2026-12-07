@@ -1,0 +1,16 @@
+{
+  "name": "open-weight",
+  "provider": "ollama",
+  "model": "llama3.1:8b",
+  "model_digest": "46e0c10c039e019119339687c3c1757cc81b9da49709a3b3924863ba87ca666e",
+  "decoding": {
+    "temperature": 0,
+    "seed": 1494,
+    "num_ctx": 16384,
+    "num_predict": 2048
+  },
+  "max_attempts": 3,
+  "prompt_fingerprint": "7479c207c6e94d6f6689bdee5787bbffdabbef2dca7a43b73f31fcf76d32cbfe",
+  "schema_fingerprint": "1d9b007e6ac0fda3949c5f5793214b2bd0ba5619a6e1be32e3814789a836b4be",
+  "notes": "Frozen 2026-12-06 for the Sec. 9 probe. Q4_K_M weights served by local Ollama, pinned by digest. num_ctx covers the longest residual prompt (36.9K chars, about 11K tokens) plus num_predict; the client raises if a prompt leaves less room than num_predict. Ollama JSON mode is on: it forces syntactically valid JSON only, not the hypothesis schema."
+}

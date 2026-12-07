@@ -1,0 +1,13 @@
+{
+  "name": "proprietary",
+  "provider": "anthropic",
+  "model": "claude-opus-5-5",
+  "decoding": {
+    "max_tokens": 16000,
+    "effort": "high"
+  },
+  "max_attempts": 3,
+  "prompt_fingerprint": "7479c207c6e94d6f6689bdee5787bbffdabbef2dca7a43b73f31fcf76d32cbfe",
+  "schema_fingerprint": "1d9b007e6ac0fda3949c5f5793214b2bd0ba5619a6e1be32e3814789a836b4be",
+  "notes": "Frozen 2026-12-06 for the Sec. 9 probe. Adaptive thinking (cannot be disabled on this model); sampling cannot be pinned, so runs are repeated. Server-side refusal fallbacks are deliberately off: a fallback would change the model mid-probe. A refusal is recorded as its own outcome."
+}
