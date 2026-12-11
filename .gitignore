@@ -56,3 +56,6 @@ external/data/derived/*
 # measuring the repository rather than their judgement.
 # Generated test fixtures
 external/fixtures/mini_spider/
+
+# Probe runs: full prompts and responses, 10-25 MB per pass; kept outside git
+external/data/derived/probe_runs/

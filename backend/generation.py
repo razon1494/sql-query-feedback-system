@@ -118,16 +118,18 @@ def _registry_lines(registry) -> List[str]:
 
 
 def _evidence_id_lines(bundle) -> List[str]:
-    """Every citable id, with its channel.
+    """Every citable id the packet shows, with its channel.
 
     The model is given the ids it may cite and nothing else. A citation that
     does not resolve is rejected downstream, but showing the list up front
     turns most of those rejections into non-events.
     """
     out = []
-    for item in bundle.all_items():
-        channel = bundle.channel_of(item.id) or "?"
-        out.append("  %-22s [%s] %s" % (item.id, channel, item.kind))
+    for channel in getattr(bundle, "CHANNELS", ()):
+        shown, omitted = bundle.shown_items(channel)
+        out.extend("  %-22s [%s] %s" % (item.id, channel, item.kind) for item in shown)
+        if omitted:
+            out.append("  ... %d more %s ids not shown" % (omitted, channel))
     return out
 
 

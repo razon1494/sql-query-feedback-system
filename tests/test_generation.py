@@ -242,3 +242,16 @@ def test_the_stub_records_what_it_was_asked(bundle):
 
 def test_attempt_defaults_to_no_error():
     assert Attempt("p", "r").error is None
+
+
+# ── the prompt stays bounded however large the bundle ────────────────────────
+
+def test_the_citable_ids_shown_are_the_items_the_packet_shows():
+    from backend.evidence import MAX_ITEMS_PER_CHANNEL, EvidenceBundle, EvidenceItem
+    over = MAX_ITEMS_PER_CHANNEL + 100
+    big = EvidenceBundle(task={"id": "t"}, E_prov=[
+        EvidenceItem("prov.divergence.%d" % i, "tuple_witness", {"row": i}) for i in range(over)])
+    prompt = build_prompt(big, REASON)
+    assert "prov.divergence.%d " % (MAX_ITEMS_PER_CHANNEL - 1) in prompt
+    assert "prov.divergence.%d " % MAX_ITEMS_PER_CHANNEL not in prompt
+    assert "100 more E_prov ids not shown" in prompt

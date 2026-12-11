@@ -19,10 +19,11 @@ This module only *reshapes* facts the deterministic pipeline already computes.
 It executes nothing and decides nothing about diagnosis.
 """
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 # Packet bounds. The bundle keeps everything; only the LLM packet is trimmed.
 MAX_ROWS_IN_PACKET = 10
+MAX_ITEMS_PER_CHANNEL = 25     # items per channel the packet shows; the bundle keeps all
 MAX_STRING_LEN = 400
 # The queries are the subject of the diagnosis rather than evidence about it,
 # so they get their own cap. It exists to keep a pathological paste out of the
@@ -88,11 +89,25 @@ class EvidenceBundle:
             out[name] = [i.to_dict() for i in getattr(self, name)]
         return out
 
+    def shown_items(self, name: str) -> Tuple[List[EvidenceItem], int]:
+        """The items of one channel the packet shows, and how many it omits.
+
+        Each item is bounded in size, and so is their number: a provenance
+        trace over a large database can yield tens of thousands of witnesses.
+        The head is kept, as for rows. Omitted items stay in the bundle, so
+        the verifier still reads them; the model just cannot cite them.
+        """
+        items = getattr(self, name)
+        return items[:MAX_ITEMS_PER_CHANNEL], max(0, len(items) - MAX_ITEMS_PER_CHANNEL)
+
     def to_packet(self) -> Dict[str, Any]:
         """Bounded serialization for the LLM. Same ids, smaller payloads."""
         out: Dict[str, Any] = {"task": _bound_task(self.task)}
         for name in self.CHANNELS:
-            out[name] = [_bound_item(i) for i in getattr(self, name)]
+            shown, omitted = self.shown_items(name)
+            out[name] = [_bound_item(i) for i in shown]
+            if omitted:
+                out[name].append(f"... [{omitted} more of {len(shown) + omitted} items not shown]")
         return out
 
 

@@ -17,7 +17,7 @@ import copy
 import pytest
 
 from backend.evidence import (
-    MAX_ROWS_IN_PACKET, MAX_STRING_LEN, MAX_QUERY_LEN,
+    MAX_ITEMS_PER_CHANNEL, MAX_ROWS_IN_PACKET, MAX_STRING_LEN, MAX_QUERY_LEN,
     EvidenceBundle, EvidenceItem, _bound,
 )
 
@@ -136,3 +136,29 @@ def test_a_pathological_query_is_still_capped():
 def test_non_query_task_fields_still_use_the_excerpt_limit():
     packet = EvidenceBundle(task={"question": "q" * (MAX_STRING_LEN + 1)}).to_packet()
     assert "chars total" in packet["task"]["question"]
+
+
+# ── items per channel ──────────────────────────────────────────────────
+
+def _witnesses(n):
+    return EvidenceBundle(task={"id": "t"}, E_prov=[
+        EvidenceItem("prov.divergence.%d" % i, "tuple_witness", {"row": i}) for i in range(n)])
+
+
+def test_a_channel_over_the_item_limit_keeps_the_head_and_counts_the_rest():
+    # A provenance trace on a large database produced 30,000 witnesses, and a
+    # packet that bounds each item but not their number grew to 10 MB.
+    over = MAX_ITEMS_PER_CHANNEL + 7
+    bundle = _witnesses(over)
+    packet = bundle.to_packet()["E_prov"]
+    assert [i["id"] for i in packet[:-1]] == ["prov.divergence.%d" % i
+                                             for i in range(MAX_ITEMS_PER_CHANNEL)]
+    assert packet[-1] == "... [7 more of %d items not shown]" % over
+    assert len(bundle.E_prov) == over          # the bundle keeps everything
+
+
+def test_a_channel_at_the_item_limit_is_untouched():
+    bundle = _witnesses(MAX_ITEMS_PER_CHANNEL)
+    assert len(bundle.to_packet()["E_prov"]) == MAX_ITEMS_PER_CHANNEL
+    shown, omitted = bundle.shown_items("E_prov")
+    assert len(shown) == MAX_ITEMS_PER_CHANNEL and omitted == 0
