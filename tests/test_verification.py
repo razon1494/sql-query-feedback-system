@@ -246,6 +246,42 @@ def test_divisor_element_is_read_from_the_provenance_witness():
     assert verify(_hyp(claims[:1]), ctx).claims[0].rung == "E_prov"
 
 
+# ── agreement with an empty reference is not evidence ───────────────────────
+
+GROUP_REF = "SELECT Orchestra_ID FROM performance GROUP BY Orchestra_ID HAVING COUNT(*) > 1"
+GROUP_STU = "SELECT Orchestra_ID FROM performance GROUP BY Orchestra_ID HAVING COUNT(*) >= 1"
+
+
+def _group_repair(db, candidate, reference=GROUP_REF, student=GROUP_STU,
+                  student_predicate="COUNT(*) >= 1"):
+    repair = {"type": "replace_predicate", "target_block": "S1",
+              "student_predicate": student_predicate, "candidate_predicate": candidate}
+    ctx = VerificationContext(reference_sql=reference, student_sql=student,
+                              instances=(Instance("main", db),))
+    return verify(_hyp([], repair), ctx).repair
+
+
+def test_a_repair_that_never_returns_rows_is_refuted(singleton_groups_db):
+    # Spider's orchestra case: `< 1` agrees with `> 1` on the shipped data only
+    # because the reference is empty there too.
+    assert _group_repair(singleton_groups_db, "COUNT(*) < 1").verdict == FALSE
+
+
+def test_the_right_repair_survives_once_the_reference_returns_rows(singleton_groups_db):
+    assert _group_repair(singleton_groups_db, "COUNT(*) > 1").verdict == TRUE
+
+
+def test_a_repair_is_withheld_when_the_reference_can_never_return_rows(singleton_groups_db):
+    # Agreeing with a reference that is empty on every instance shows nothing,
+    # and here no constructed instance can make it return a row.
+    result = _group_repair(singleton_groups_db, "1 = 2",
+                           reference="SELECT Name FROM orchestra WHERE 1 = 0",
+                           student="SELECT Name FROM orchestra WHERE 1 = 1",
+                           student_predicate="1 = 1")
+    assert result.verdict == UNKNOWN
+    assert "no rows" in result.reason
+
+
 def test_the_report_is_serialisable_for_the_audit_record():
     repair = {"type": "remove_join", "target_block": "S1", "table": "Takes"}
     report = verify(_hyp([{"type": "extraneous_join", "student_block": "S1",

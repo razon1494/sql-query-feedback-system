@@ -257,6 +257,80 @@ def _sample_rowids(db_path: str, table: str, n: int) -> List[int]:
     return [ids[int(k * step)] for k in range(n)]
 
 
+_NUMERIC_AFFINITY = ("INT", "REAL", "FLOA", "DOUB", "NUM", "DEC")
+
+
+def _fresh_key(table: str, column: str, declared_type: str) -> str:
+    if any(word in declared_type.upper() for word in _NUMERIC_AFFINITY):
+        return "(SELECT MAX([%s]) + 1 FROM [%s])" % (column, table)
+    return "src.[%s] || '#dup'" % column
+
+
+def _table_columns(db_path: str, table: str) -> list:
+    conn = _read_only(db_path)
+    try:
+        return conn.execute("PRAGMA table_info([%s])" % table).fetchall()
+    except sqlite3.Error:
+        return []
+    finally:
+        conn.close()
+
+
+def _existing_key_value(table: str, column: str, others: List[str]) -> str:
+    """A value `column` already holds that, beside the source row's other key
+    columns, forms a key no row has -- so the copy joins an existing group
+    and every foreign key it carries still resolves."""
+    clash = " AND ".join(["w.[%s] = v.[%s]" % (column, column)]
+                         + ["w.[%s] = src.[%s]" % (o, o) for o in others])
+    return ("(SELECT v.[%s] FROM [%s] AS v WHERE NOT EXISTS "
+            "(SELECT 1 FROM [%s] AS w WHERE %s) ORDER BY v.rowid LIMIT 1)"
+            % (column, table, table, clash))
+
+
+def _insert_copy(table: str, rowid: int, names: List[str], values: List[str],
+                 guard: Optional[str] = None) -> str:
+    where = "src.rowid = %d" % rowid + (" AND %s IS NOT NULL" % guard if guard else "")
+    return "INSERT INTO [%s] (%s) SELECT %s FROM [%s] AS src WHERE %s" % (
+        table, ", ".join(names), ", ".join(values), table, where)
+
+
+def duplicate_row_inserts(db_path: str, table: str, rowid: int) -> List[str]:
+    """INSERTs that copy one row so that a group can grow, or none.
+
+    The only mutation that can grow a group: when every group holds one row,
+    `HAVING COUNT(*) > 1` is empty on the instance and stays empty under any
+    update, deletion or NULL. Non-key columns are copied, so foreign keys
+    still resolve. A single-column key gets a fresh value. A composite key --
+    a junction table, where group counts usually live -- gets one copy per key
+    column: the others are kept and that one moves to a value the column
+    already holds. A copy that breaks some other uniqueness rule is rejected
+    when the instance is opened, like any invalid mutation.
+    """
+    columns = _table_columns(db_path, table)
+    keys = [c[1] for c in sorted((c for c in columns if c[5] > 0), key=lambda c: c[5])]
+    copied = ["src.[%s]" % c[1] for c in columns]
+    names = ["[%s]" % c[1] for c in columns]
+    if not columns:
+        return []
+    if not keys:
+        return [_insert_copy(table, rowid, names, copied)]
+    if len(keys) == 1:
+        column = next(c for c in columns if c[1] == keys[0])
+        if column[2].upper() == "INTEGER":       # rowid alias: SQLite assigns one
+            keep = [k for k, c in enumerate(columns) if c[1] != keys[0]]
+            return [_insert_copy(table, rowid, [names[k] for k in keep],
+                                 [copied[k] for k in keep])]
+        values = [_fresh_key(table, c[1], c[2]) if c[1] == keys[0] else v
+                  for c, v in zip(columns, copied)]
+        return [_insert_copy(table, rowid, names, values)]
+    inserts = []
+    for key in keys:
+        moved = _existing_key_value(table, key, [k for k in keys if k != key])
+        values = [moved if c[1] == key else v for c, v in zip(columns, copied)]
+        inserts.append(_insert_copy(table, rowid, names, values, guard=moved))
+    return inserts
+
+
 def _sql_literal(value: Any) -> str:
     if isinstance(value, str):
         return "'%s'" % value.replace("'", "''")
@@ -267,11 +341,12 @@ def _sql_literal(value: Any) -> str:
 
 def _candidate_mutations(base: Instance, reference_sql: str,
                          student_sql: str) -> Iterator[Mutation]:
-    """Boundary rows, then their neighbours, then deletions, then NULLs.
+    """Boundary rows, their neighbours, deletions, duplicates, then NULLs.
 
     The exact literal separates `>=` from `>`; one step either side separates
     `=` or `<>` from an inequality, which is what refutes a repair that only
-    agrees with the reference by accident.
+    agrees with the reference by accident. Deletions shrink groups and
+    duplicates grow them, which is what a threshold on a count needs.
     """
     targets = boundary_targets(reference_sql, student_sql, base.base_path)
     neighbours = [(t, c, v + d) for t, c, v in targets
@@ -282,10 +357,15 @@ def _candidate_mutations(base: Instance, reference_sql: str,
                 "UPDATE [%s] SET [%s] = %s WHERE rowid = %d"
                 % (table, column, _sql_literal(value), rowid),
                 "row %d of %s has %s = %r" % (rowid, table, column, value))
-    for table in _query_tables(reference_sql, student_sql):
+    tables = _query_tables(reference_sql, student_sql)
+    for table in tables:
         for rowid in _sample_rowids(base.base_path, table, ROWS_PER_TARGET):
             yield Mutation("DELETE FROM [%s] WHERE rowid = %d" % (table, rowid),
                            "row %d of %s removed" % (rowid, table))
+    for table in tables:
+        for rowid in _sample_rowids(base.base_path, table, ROWS_PER_TARGET):
+            for insert in duplicate_row_inserts(base.base_path, table, rowid):
+                yield Mutation(insert, "row %d of %s duplicated" % (rowid, table))
     for table, column, _literal in targets:
         for rowid in _sample_rowids(base.base_path, table, ROWS_PER_TARGET):
             yield Mutation("UPDATE [%s] SET [%s] = NULL WHERE rowid = %d"
@@ -302,6 +382,16 @@ def generate_counterexample(base: Instance, reference_sql: str, student_sql: str
     None means none was found within the budget -- which, as the draft says
     of the bundle, does not imply equivalence.
     """
+    return find_instance(base, reference_sql, student_sql,
+                         lambda obs: bool(obs.diverges), budget, on_candidate)
+
+
+def find_instance(base: Instance, reference_sql: str, student_sql: str,
+                  wanted: Callable[[Observation], bool],
+                  budget: int = GENERATION_BUDGET,
+                  on_candidate: Optional[Callable[[Instance], None]] = None
+                  ) -> Optional[Tuple[Instance, Observation]]:
+    """The first constraint-valid candidate whose observation is `wanted`."""
     for k, mutation in enumerate(_candidate_mutations(base, reference_sql, student_sql)):
         if k >= budget:
             break
@@ -310,6 +400,6 @@ def generate_counterexample(base: Instance, reference_sql: str, student_sql: str
         if on_candidate:
             on_candidate(instance)
         obs = observe(instance, reference_sql, student_sql)
-        if obs.valid and obs.diverges:
+        if obs.valid and wanted(obs):
             return instance, obs
     return None

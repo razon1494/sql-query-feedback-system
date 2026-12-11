@@ -33,7 +33,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple
 
 from backend.evidence import EvidenceBundle, EvidenceItem
 from backend.instances import (
-    Instance, Observation, generate_counterexample, observe, open_instance,
+    Instance, Observation, find_instance, generate_counterexample, observe, open_instance,
 )
 from backend.repairs import FALSE_EDIT, OK, REPAIRERS, RepairEdit, replace_anywhere
 from backend.sql_blocks import (
@@ -371,7 +371,7 @@ def _run_repair(repaired: str, facts: _Facts) -> RepairResult:
     if not removed:
         return RepairResult(UNKNOWN, None, True,
                             "no observed divergence for the repair to remove", repaired)
-    refuted = _refute_repair(repaired, facts)
+    refuted = _refute_repair(repaired, facts) or _uninformative(repaired, facts)
     if refuted:
         return refuted
     rung = max((facts.rung_of(i) for i in removed), key=RUNGS.index)
@@ -395,6 +395,38 @@ def _refute_repair(repaired: str, facts: _Facts) -> Optional[RepairResult]:
     return RepairResult(FALSE, "E_cex", True, "repaired query still differs from the "
                         "reference on a constructed instance (%s)"
                         % instance.mutations[-1].description, repaired)
+
+
+def _reference_rows(obs: Observation) -> int:
+    return int(obs.comparison.get("base_count") or 0)
+
+
+def _uninformative(repaired: str, facts: _Facts) -> Optional[RepairResult]:
+    """UNKNOWN when agreeing with the reference shows nothing.
+
+    If the reference returns no rows on every instance observed, a repair that
+    returns nothing everywhere -- `HAVING COUNT(*) < 1`, say -- agrees with it
+    on all of them. So a reference that is empty everywhere needs one more
+    instance, constructed so the reference returns rows, before agreement with
+    it counts. If the repaired query differs there, the repair is FALSE; if no
+    such instance can be built, nothing has been shown and the verdict is
+    UNKNOWN, which Eq. (5) turns into abstention.
+    """
+    seen = [facts.observe(i) for i in facts.instances]
+    if any(o.valid and _reference_rows(o) > 0 for o in seen):
+        return None
+    found = find_instance(facts.ctx.instances[0], facts.ctx.reference_sql, repaired,
+                          lambda o: o.diverges is not None and _reference_rows(o) > 0)
+    if found is None:
+        return RepairResult(UNKNOWN, None, True,
+                            "the reference returns no rows on any instance, so "
+                            "agreeing with it shows nothing", repaired)
+    instance, obs = found
+    if obs.diverges:
+        return RepairResult(FALSE, "E_cex", True, "repaired query differs from the "
+                            "reference once it returns rows (%s)"
+                            % instance.mutations[-1].description, repaired)
+    return None
 
 
 # ── the stage ────────────────────────────────────────────────────────────────

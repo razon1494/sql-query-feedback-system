@@ -14,7 +14,8 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from backend.instances import (                                    # noqa: E402
-    Instance, Mutation, boundary_targets, generate_counterexample, observe,
+    Instance, Mutation, boundary_targets, duplicate_row_inserts, generate_counterexample,
+    observe,
 )
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -131,3 +132,60 @@ def test_generation_respects_its_budget():
     generate_counterexample(MAIN, WEAK_REF, WEAK_REF, budget=5,
                             on_candidate=calls.append)
     assert len(calls) <= 5
+
+
+# ── growing a group ──────────────────────────────────────────────────────────
+
+GROUP_REF = "SELECT Orchestra_ID FROM performance GROUP BY Orchestra_ID HAVING COUNT(*) > 1"
+NEVER_TRUE = "SELECT Orchestra_ID FROM performance GROUP BY Orchestra_ID HAVING COUNT(*) < 1"
+
+
+def test_a_duplicated_row_grows_a_group_no_edit_could(singleton_groups_db):
+    # Spider's orchestra case: both queries return nothing on the shipped data,
+    # and only a second row in some group can tell them apart.
+    base = Instance("main", singleton_groups_db)
+    assert observe(base, GROUP_REF, NEVER_TRUE).diverges is False
+    found = generate_counterexample(base, GROUP_REF, NEVER_TRUE)
+    assert found is not None
+    instance, obs = found
+    assert obs.valid and obs.diverges is True
+    assert "duplicated" in instance.mutations[-1].description
+
+
+def _count(instance, table):
+    sql = "SELECT COUNT(*) FROM %s" % table
+    return list(observe(instance, sql, sql).comparison["matching_rows"][0].values())[0]
+
+
+def test_a_duplicate_gets_a_fresh_text_key():
+    [sql] = duplicate_row_inserts(MAIN_DB, "Students", 1)
+    copy = Instance("x", MAIN_DB, (Mutation(sql, "row 1 of Students duplicated"),))
+    assert observe(copy, WEAK_REF, WEAK_REF).valid
+    assert _count(copy, "Students") == _count(MAIN, "Students") + 1
+
+
+def test_a_duplicate_gets_a_fresh_integer_key(singleton_groups_db):
+    base = Instance("main", singleton_groups_db)
+    [sql] = duplicate_row_inserts(singleton_groups_db, "performance", 1)
+    copy = Instance("x", singleton_groups_db, (Mutation(sql, "duplicated"),))
+    assert _count(copy, "performance") == _count(base, "performance") + 1
+
+
+def test_a_composite_key_duplicate_grows_a_group_and_keeps_foreign_keys(junction_db):
+    # One copy per key column: keep the others, move that one to a value the
+    # column already holds, so the copy joins an existing group.
+    base = Instance("main", junction_db)
+    inserts = duplicate_row_inserts(junction_db, "likes", 1)
+    assert len(inserts) == 2
+    for sql in inserts:
+        copy = Instance("x", junction_db, (Mutation(sql, "duplicated"),))
+        assert observe(copy, "SELECT 1", "SELECT 1").valid
+        assert _count(copy, "likes") == _count(base, "likes") + 1
+
+
+def test_a_group_on_a_junction_table_can_be_grown(junction_db):
+    base = Instance("main", junction_db)
+    ref = "SELECT student_id FROM likes GROUP BY student_id HAVING COUNT(*) >= 2"
+    never = "SELECT student_id FROM likes GROUP BY student_id HAVING COUNT(*) < 1"
+    assert observe(base, ref, never).diverges is False
+    assert generate_counterexample(base, ref, never) is not None
