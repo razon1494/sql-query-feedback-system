@@ -18,8 +18,11 @@ Two requirements from the draft shape this module:
 This module only *reshapes* facts the deterministic pipeline already computes.
 It executes nothing and decides nothing about diagnosis.
 """
+import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
+
+from backend.sql_blocks import PLACEHOLDER, BlockError, split_blocks
 
 # Packet bounds. The bundle keeps everything; only the LLM packet is trimmed.
 MAX_ROWS_IN_PACKET = 10
@@ -229,13 +232,40 @@ def build_bundle(problem: Dict[str, Any],
 
     return EvidenceBundle(
         task=task,
-        E_str=_build_structural(parsing),
+        E_str=(_query_blocks("reference", "R", problem.get("base_query"))
+               + _query_blocks("student", "S", student_query)
+               + _build_structural(parsing)),
         E_exe=_build_execution(execution, comparison, edge_cases),
         E_prov=_build_provenance(provenance),
         E_cex=_build_counterexamples(edge_cases, counterexample),
         E_con=list(schema_items or []),
         E_hist=_build_history(history),
     )
+
+
+BLOCK_MARKER_RE = re.compile(re.escape(PLACEHOLDER).replace(r"\{\}", r"(\w+)"))
+
+
+def _query_blocks(side: str, prefix: str, sql: Any) -> List[EvidenceItem]:
+    """The query's blocks under the ids the verifier resolves block fields by.
+
+    Repairs and block claims name a block (`target_block`, `student_block`,
+    ...). The verifier looks that name up in `split_blocks(sql, prefix)`, so
+    the model is shown exactly those ids; without them it writes a clause name
+    or the whole query, and every such repair is refused as naming no block.
+    These items come first in E_str so the per-channel cap never hides them.
+    A query that cannot be split gets no listing: absence is the honest fact.
+    """
+    if not isinstance(sql, str) or not sql.strip():
+        return []
+    try:
+        blocks = split_blocks(sql, prefix)
+    except BlockError:
+        return []
+    listed = [{"id": b.id, "parent": b.parent, "context": b.context,
+               "text": BLOCK_MARKER_RE.sub(r"\1", b.own_text)} for b in blocks]
+    return [EvidenceItem("str.blocks.%s" % side, "query_blocks",
+                         {"side": side, "blocks": listed})]
 
 
 def _build_structural(parsing: Dict[str, Any]) -> List[EvidenceItem]:

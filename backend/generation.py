@@ -117,6 +117,16 @@ def _registry_lines(registry) -> List[str]:
             for name in sorted(registry)]
 
 
+# The verifier resolves block fields against split_blocks ids; a clause name or
+# the query text names no block, and the pilot of 2026-12-11 lost every repair
+# to that. Fixed text, so it is part of the prompt fingerprint.
+BLOCK_FIELD_RULE = (
+    "The fields target_block, student_block, reference_block and block take a "
+    "block id listed in str.blocks.student (S1, S2, ...) or "
+    "str.blocks.reference (R1, R2, ...), never a clause name or query text. "
+    "A repair's student_predicate is copied exactly from that block's text.")
+
+
 def _evidence_id_lines(bundle) -> List[str]:
     """Every citable id the packet shows, with its channel.
 
@@ -184,6 +194,8 @@ def build_prompt(bundle, reason: str, complaint: Optional[str] = None) -> str:
     ])
     parts.extend(_registry_lines(REPAIR_TYPES))
     parts.extend([
+        "",
+        BLOCK_FIELD_RULE,
         "",
         "=== ANSWER FORMAT ===",
         "Reply with one JSON object and nothing else:",

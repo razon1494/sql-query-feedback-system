@@ -7,7 +7,7 @@
     "effort": "high"
   },
   "max_attempts": 3,
-  "prompt_fingerprint": "7479c207c6e94d6f6689bdee5787bbffdabbef2dca7a43b73f31fcf76d32cbfe",
+  "prompt_fingerprint": "625f600cbca44848240503c5ed4810c3a1683e013c9091916d666413ee330e0f",
   "schema_fingerprint": "1d9b007e6ac0fda3949c5f5793214b2bd0ba5619a6e1be32e3814789a836b4be",
-  "notes": "Frozen 2026-12-06 for the Sec. 9 probe. Adaptive thinking (cannot be disabled on this model); sampling cannot be pinned, so runs are repeated. Server-side refusal fallbacks are deliberately off: a fallback would change the model mid-probe. A refusal is recorded as its own outcome."
+  "notes": "Frozen 2026-12-06 for the Sec. 9 probe. Adaptive thinking (cannot be disabled on this model); sampling cannot be pinned, so runs are repeated. Server-side refusal fallbacks are deliberately off: a fallback would change the model mid-probe. A refusal is recorded as its own outcome. Re-frozen 2026-12-11 after the Llama pilot (amendment 1): the prompt now lists each query's block ids (str.blocks.student / str.blocks.reference) and states that block fields take those ids. Prompt fingerprint was 7479c207c6e9; the schema, model and decoding are unchanged. Pilot run 1 under the old prompt is kept as a record, not as a result."
 }
