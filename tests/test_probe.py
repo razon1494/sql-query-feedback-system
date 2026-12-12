@@ -197,3 +197,55 @@ def test_the_summary_counts_outcomes_per_family(corpus, tmp_path):
     assert table["F3a"]["ACCEPT"] == 1 and table["F3a"]["n"] == 1
     assert table["F3c"]["model_abstained"] == 1
     assert table["all"]["n"] == 2
+
+
+# ── re-deciding stored answers under the current rules ───────────────────────
+
+def test_redeciding_rechecks_stored_answers_without_calling_any_model(corpus, tmp_path, monkeypatch):
+    import backend.probe as probe
+    cases, digest = corpus
+    src, dst = str(tmp_path / "run.jsonl"), str(tmp_path / "redecided.jsonl")
+    run_probe(cases, _policy(), StubModel([ACCEPTABLE, ABSTAIN]), src,
+              corpus_sha256=digest, **QUIET)
+    calls = []
+    real = probe.decide_all
+    monkeypatch.setattr(probe, "decide_all", lambda *a, **k: calls.append(1) or real(*a, **k))
+
+    probe.redecide(cases, src, dst, **QUIET)
+
+    header, records = read_run(dst)
+    old_header, old = read_run(src)
+    assert header["redecided_from"] == src and header["source_git"] == old_header["git"]
+    for key in probe.HEADER_KEYS:
+        assert header[key] == old_header[key]
+    assert len(calls) == 1                     # only the decided case is re-checked
+    decided, abstained = records[cases[0].case_id], records[cases[1].case_id]
+    assert decided["outcome"] == "ACCEPT" and decided["redecided"] is True
+    assert decided["attempts"] == old[cases[0].case_id]["attempts"]
+    assert abstained == old[cases[1].case_id]
+
+
+def test_redeciding_never_writes_into_an_existing_file(corpus, tmp_path):
+    from backend.probe import redecide
+    cases, digest = corpus
+    src = str(tmp_path / "run.jsonl")
+    run_probe(cases[:1], _policy(), StubModel([ABSTAIN]), src, corpus_sha256=digest, **QUIET)
+    with pytest.raises(ProbeError, match="exists"):
+        redecide(cases, src, src, **QUIET)
+
+
+def test_a_stored_answer_that_no_longer_parses_is_an_error_not_a_silent_skip(corpus, tmp_path):
+    from backend.probe import redecide
+    cases, digest = corpus
+    src, dst = str(tmp_path / "run.jsonl"), str(tmp_path / "redecided.jsonl")
+    run_probe(cases[:1], _policy(), StubModel([ACCEPTABLE]), src, corpus_sha256=digest, **QUIET)
+    lines = open(src, encoding="utf-8").read().splitlines()
+    row = json.loads(lines[-1])
+    row["attempts"][-1]["response"] = ACCEPTABLE.replace("exe.comparison.main", "gone.0")
+    lines[-1] = json.dumps(row)
+    open(src, "w", encoding="utf-8").write("\n".join(lines) + "\n")
+
+    redecide(cases, src, dst, **QUIET)
+
+    record = read_run(dst)[1][cases[0].case_id]
+    assert record["status"] == "error" and "gone.0" in record["error"]

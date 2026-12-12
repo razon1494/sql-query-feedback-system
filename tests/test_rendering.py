@@ -183,3 +183,48 @@ def test_the_audit_record_has_every_component_of_rho():
     assert set(record) == {"T", "q_s", "E", "h", "V", "A", "F", "nu"}
     assert record["nu"]["model"] == "stub-0"
     json.dumps(record)
+
+
+# ── no sentence says the same thing twice ────────────────────────────────────
+
+BOUNDARY_SQL = "SELECT count(*) FROM cars_data WHERE Cylinders >= 4"
+BOUNDARY_CLAIM = {"type": "repair_eliminates_divergence",
+                  "student_predicate": "Cylinders >= 4", "reference_predicate": "Cylinders > 4"}
+
+
+def _boundary(candidate):
+    from backend.rendering import REPAIR_ITEM
+    hyp = parse_hypothesis({
+        "labels": ["MISSING_OR_WEAKENED_PREDICATE"], "claims": [BOUNDARY_CLAIM],
+        "evidence_ids": {"MISSING_OR_WEAKENED_PREDICATE": ["x"]},
+        "repair": {"type": "replace_predicate", "target_block": "S1",
+                   "student_predicate": "Cylinders >= 4", "candidate_predicate": candidate},
+        "confidence": 0.9, "recommendation": "accept",
+        "hint_plan": [{"text": "t", "supported_by": [0]}]}, None)
+    report = VerificationReport(
+        (ClaimResult(0, BOUNDARY_CLAIM["type"], TRUE, "E_exe", "r"),),
+        RepairResult(TRUE, "E_exe", True, "r", "SELECT ..."), ())
+    decision = Decision(ACCEPT, ("MISSING_OR_WEAKENED_PREDICATE",),
+                        ("MISSING_OR_WEAKENED_PREDICATE",), "E_exe", False, ("r",), report)
+    return render_student(decision, hyp, report, BOUNDARY_SQL, 4), REPAIR_ITEM
+
+
+def test_a_repair_that_restates_a_verified_claim_is_said_once():
+    feedback, repair_item = _boundary("Cylinders  >  4")
+
+    assert feedback.text.count("Cylinders > 4") == 1
+    [sentence] = [s for s in feedback.sentences if "Cylinders > 4" in s.text]
+    assert set(sentence.supported_by) == {"claim:0", repair_item}
+
+
+def test_a_repair_that_differs_from_the_claim_keeps_both_sentences():
+    feedback, _ = _boundary("Cylinders > 5")
+
+    assert "Cylinders > 4" in feedback.text and "Cylinders > 5" in feedback.text
+
+
+def test_shown_predicates_collapse_spacing_but_not_inside_literals():
+    from backend.rendering import _tidy
+    assert _tidy("count(*)  >  2") == "count(*) > 2"
+    assert _tidy("name  =  'New  York'") == "name = 'New  York'"
+    assert _tidy('sex  =  "M  F"') == 'sex = "M  F"'

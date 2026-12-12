@@ -35,7 +35,8 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 
 from backend.acceptance import decide_all
 from backend.evidence import build_bundle, collect_schema_facts, llm_invocation_reason
-from backend.generation import GenerationError, generate
+from backend.generation import GenerationError, extract_json, generate
+from backend.hypothesis import parse_hypothesis
 from backend.instances import Instance
 from backend.model_clients import ModelRefusal, model_for
 from backend.model_policy import ModelPolicy, load_policy, prompt_fingerprint, schema_fingerprint
@@ -194,7 +195,7 @@ def _base_record(case: ProbeCase) -> Dict[str, Any]:
 
 
 def _decide(case: ProbeCase, bundle, hypothesis, instances,
-            policy: ModelPolicy) -> Dict[str, Any]:
+            version_tag: str) -> Dict[str, Any]:
     entry = case.entry
     ctx = VerificationContext(entry["gold_sql"], entry["wrong_sql"], instances)
     [decision] = decide_all([hypothesis], ctx)
@@ -208,7 +209,7 @@ def _decide(case: ProbeCase, bundle, hypothesis, instances,
                          for level in LEVELS},
             "audit": audit_record(task, entry["wrong_sql"], entry["gold_sql"],
                                   [i.id for i in bundle.all_items()], hypothesis,
-                                  decision, AUDIT_LEVEL, policy.version_tag())}
+                                  decision, AUDIT_LEVEL, version_tag)}
 
 
 def run_case(case: ProbeCase, policy: ModelPolicy, model) -> Dict[str, Any]:
@@ -226,7 +227,8 @@ def run_case(case: ProbeCase, policy: ModelPolicy, model) -> Dict[str, Any]:
             if result.hypothesis is None:
                 record.update(status="model_abstained", model_abstention=result.reason)
             else:
-                record.update(_decide(case, bundle, result.hypothesis, instances, policy))
+                record.update(_decide(case, bundle, result.hypothesis, instances,
+                                      policy.version_tag()))
     except ModelRefusal as exc:
         record.update(status="refused", error=str(exc))
     except GenerationError as exc:               # transport: retried on resume
@@ -328,6 +330,58 @@ def run_probe(cases: Sequence[ProbeCase], policy: ModelPolicy, model, out_path: 
     return out_path
 
 
+# ── re-deciding stored answers ───────────────────────────────────────────────
+
+def _stored_hypothesis(record: Dict[str, Any], bundle):
+    """The answer the parser accepted: the last attempt, which carries no error."""
+    attempt = record["attempts"][-1]
+    if attempt.get("error"):
+        raise ProbeError("the last attempt of a decided case was rejected")
+    return parse_hypothesis(extract_json(attempt["response"]), bundle)
+
+
+def _redecided(case: ProbeCase, record: Dict[str, Any], version_tag: str) -> Dict[str, Any]:
+    try:
+        bundle, _, instances = case_bundle(case.entry)
+        hypothesis = _stored_hypothesis(record, bundle)
+        return {**record, **_decide(case, bundle, hypothesis, instances, version_tag),
+                "redecided": True}
+    except Exception as exc:                     # recorded: scoring then refuses the run
+        return {**record, "status": "error", "redecided": True,
+                "error": "redecide: %s: %s" % (type(exc).__name__, exc)}
+
+
+def redecide(cases: Sequence[ProbeCase], src: str, dst: str,
+             log: Callable[..., None] = print) -> str:
+    """Apply today's verifier, acceptance rule and renderer to a run's stored answers.
+
+    No model is called: each decided case's accepted answer is re-parsed against
+    a freshly built bundle and decided again. Model abstentions are copied as
+    they are. The new file keeps the source header's frozen keys, so it scores
+    like the original, and records which run and commit it came from.
+    """
+    if os.path.exists(dst):
+        raise ProbeError("%s exists; re-decide into a new file" % dst)
+    header, records = read_run(src)
+    if header is None:
+        raise ProbeError("%s is not a probe run" % src)
+    by_id = {c.case_id: c for c in cases}
+    missing = sorted(set(records) - set(by_id))
+    if missing:
+        raise ProbeError("%d cases of %s are not in the corpus, e.g. %s"
+                         % (len(missing), src, missing[0]))
+    _append(dst, {**header, "redecided_from": src, "source_git": header.get("git"),
+                  "git": _git_state(), "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                  "components": component_versions(header["version_tag"])})
+    for case_id, record in records.items():
+        if record["status"] == "decided":
+            record = _redecided(by_id[case_id], record, header["version_tag"])
+        _append(dst, record)
+    log("re-decided %d of %d cases into %s" % (
+        sum(r["status"] == "decided" for r in records.values()), len(records), dst))
+    return dst
+
+
 # ── what a run establishes on its own ────────────────────────────────────────
 
 def summarize(records: Iterable[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
@@ -375,6 +429,11 @@ def _cmd_summarize(args) -> None:
         print(family, json.dumps(row, sort_keys=True))
 
 
+def _cmd_redecide(args) -> None:
+    cases, _ = load_cases()
+    redecide(cases, args.run, args.out)
+
+
 def main(argv: Optional[Sequence[str]] = None) -> None:
     parser = argparse.ArgumentParser(prog="python -m backend.probe")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -391,6 +450,11 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     summary = sub.add_parser("summarize", help="outcomes of a run, per family")
     summary.add_argument("run")
     summary.set_defaults(handler=_cmd_summarize)
+    again = sub.add_parser("redecide", help="re-check a run's stored answers under the "
+                                            "current rules, without calling the model")
+    again.add_argument("run")
+    again.add_argument("--out", required=True)
+    again.set_defaults(handler=_cmd_redecide)
     args = parser.parse_args(argv)
     args.handler(args)
 

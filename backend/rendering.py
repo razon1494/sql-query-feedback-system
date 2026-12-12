@@ -24,6 +24,7 @@ A rejection says only that the query is wrong.
 from __future__ import annotations
 
 import platform
+import re
 import sqlite3
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
@@ -184,6 +185,19 @@ def _counterexample_text(instance_id: Any, report: VerificationReport) -> str:
         change or "a small edit to one table", effect)
 
 
+_LITERAL_RE = re.compile(r"('(?:[^']|'')*'|\"(?:[^\"]|\"\")*\")")
+
+
+def _tidy(predicate: Any) -> str:
+    """A predicate as a student should read it: whitespace runs collapsed.
+
+    Spider's reference SQL is often written `count(*)  >  2`. Quoted literals
+    are left exactly as written, since spaces inside them are data.
+    """
+    parts = _LITERAL_RE.split(str(predicate))
+    return "".join(p if i % 2 else re.sub(r"\s+", " ", p) for i, p in enumerate(parts)).strip()
+
+
 def _grouping(c, ctx):
     clause = "groups its rows with GROUP BY" if _truthy(c["present"]) else "has no GROUP BY clause"
     return "%s %s." % (_cap(ctx.name(c["block"])), clause)
@@ -216,14 +230,15 @@ CLAIM_TEMPLATES: Mapping[str, Template] = {
         % (c["tuple"], c["missing_element"]))),
     "repair_eliminates_divergence": Template(REPAIR_LEVEL, lambda c, ctx: (
         "If you replace `%s` with `%s`, %s"
-        % (c["student_predicate"], c["reference_predicate"], TESTED_TAIL))),
+        % (_tidy(c["student_predicate"]), _tidy(c["reference_predicate"]), TESTED_TAIL))),
 }
 
 _REPAIR_TEMPLATES: Mapping[str, Callable[[Dict[str, Any], _Context], str]] = {
     "add_correlation": lambda r, ctx: "Add the condition `%s` to %s." % (
-        r["candidate_predicate"], ctx.name(r["target_block"])),
+        _tidy(r["candidate_predicate"]), ctx.name(r["target_block"])),
     "replace_predicate": lambda r, ctx: "In %s, replace `%s` with `%s`." % (
-        ctx.name(r["target_block"]), r["student_predicate"], r["candidate_predicate"]),
+        ctx.name(r["target_block"]), _tidy(r["student_predicate"]),
+        _tidy(r["candidate_predicate"])),
     "remove_join": lambda r, ctx: "Remove the table %s, and its join condition, from %s." % (
         r["table"], ctx.name(r["target_block"])),
 }
@@ -269,30 +284,56 @@ def _verified_in_plan_order(hypothesis, report: VerificationReport) -> List[int]
     return ordered + sorted(verified - set(ordered))
 
 
-def _repair_sentence(hypothesis, report: VerificationReport, ctx: _Context) -> Tuple[Sentence, ...]:
+def _verified_repair(hypothesis, report: VerificationReport) -> Optional[Dict[str, Any]]:
     repair = hypothesis.repair
     if not repair or report.repair is None or report.repair.verdict != TRUE:
+        return None
+    return repair if repair["type"] in _REPAIR_TEMPLATES else None
+
+
+def _squash(predicate: Any) -> str:
+    return re.sub(r"\s+", "", str(predicate)).upper()
+
+
+def _restated_by_repair(claim: Dict[str, Any], repair: Optional[Dict[str, Any]]) -> bool:
+    """A divergence claim naming the very swap the verified repair makes.
+
+    Both would render as "replace X with Y ... agrees on every database", so the
+    claim is folded into the repair sentence, which then cites both items.
+    """
+    return (repair is not None and repair["type"] == "replace_predicate"
+            and claim["type"] == "repair_eliminates_divergence"
+            and _squash(claim["student_predicate"]) == _squash(repair["student_predicate"])
+            and _squash(claim["reference_predicate"]) == _squash(repair["candidate_predicate"]))
+
+
+def _repair_sentence(repair: Optional[Dict[str, Any]], ctx: _Context,
+                     folded: Tuple[str, ...]) -> Tuple[Sentence, ...]:
+    if repair is None:
         return ()
-    template = _REPAIR_TEMPLATES.get(repair["type"])
-    if template is None:
-        return ()
-    return (Sentence("%s With that change, %s" % (template(repair, ctx), TESTED_TAIL),
-                     (REPAIR_ITEM,)),)
+    text = "%s With that change, %s" % (_REPAIR_TEMPLATES[repair["type"]](repair, ctx), TESTED_TAIL)
+    return (Sentence(text, folded + (REPAIR_ITEM,)),)
 
 
 def _fact_sentences(hypothesis, report, ctx, level: int, diagnosed: bool) -> Tuple[Sentence, ...]:
     order = _verified_in_plan_order(hypothesis, report)
+    repair = _verified_repair(hypothesis, report)
     out: List[Sentence] = []
     for current in range(STRUCTURE_LEVEL, level + 1):
         if current == REPAIR_LEVEL and not diagnosed:
             break
+        folded: List[str] = []
         for i in order:
             claim = hypothesis.claims[i]
             template = CLAIM_TEMPLATES[claim["type"]]
-            if template.level == current:
-                out.append(Sentence(template.render(claim, ctx), ("claim:%d" % i,)))
+            if template.level != current:
+                continue
+            if current == REPAIR_LEVEL and _restated_by_repair(claim, repair):
+                folded.append("claim:%d" % i)
+                continue
+            out.append(Sentence(template.render(claim, ctx), ("claim:%d" % i,)))
         if current == REPAIR_LEVEL:
-            out.extend(_repair_sentence(hypothesis, report, ctx))
+            out.extend(_repair_sentence(repair, ctx, tuple(folded)))
     return tuple(out)
 
 
