@@ -263,6 +263,7 @@ def analyze():
             edge_cases=edge_results,
             counterexample=counterexample,
             schema_items=schema_items(),
+            db_path=MAIN_DB,
         )
         gate_reason = llm_invocation_reason(
             comparison.to_dict(),

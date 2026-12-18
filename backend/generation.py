@@ -37,7 +37,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence
 
-from backend.acceptance import residual_rules
+from backend.acceptance import DOWNGRADED_LABEL, label_rules, unowned_labels
 from backend.hypothesis import (                                  # noqa: F401
     CLAIM_TYPES, LABELS, RECOMMENDATIONS, REPAIR_TYPES, RESIDUAL_PREFIX,
     Hypothesis, HypothesisError, parse_hypothesis,
@@ -128,14 +128,15 @@ BLOCK_FIELD_RULE = (
     "A repair's student_predicate is copied exactly from that block's text.")
 
 
-def _residual_rule_lines() -> List[str]:
-    """Each Other- label that can be accepted, and the support it needs.
+def _label_rule_lines() -> List[str]:
+    """Each label that can be accepted, and the support it needs.
 
-    Read from the acceptance rule itself (amendment 2): the full Llama run of
-    2026-12-17 never used an Other- label when the prompt named only one, as an
-    example, so the model is now told which residual labels can be accepted."""
+    Read from the acceptance rule itself. Amendment 2 listed the Other- labels
+    after the full Llama run of 2026-12-17 never used one; amendment 3 lists
+    every label with a contract, after the next run never proposed
+    CORRELATION_ERROR, and says what becomes of the labels without one."""
     out = []
-    for label, contract in residual_rules():
+    for label, contract in label_rules():
         needs = []
         for obligation in contract.obligations:
             either = " or ".join(sorted(obligation.claim_types))
@@ -144,7 +145,10 @@ def _residual_rule_lines() -> List[str]:
             else:
                 either += " claim"
             needs.append("%s (%s)" % (obligation.name, either))
-        out.append("  %-26s needs: %s" % (label, "; ".join(needs)))
+        out.append("  %-30s needs: %s" % (label, "; ".join(needs)))
+    out.extend(["", "  %s have no rule of their own: they are never shown to the "
+                "student, and a verified repair that discriminates is shown as %s."
+                % (", ".join(unowned_labels()), DOWNGRADED_LABEL)])
     return out
 
 
@@ -201,10 +205,10 @@ def build_prompt(bundle, reason: str, complaint: Optional[str] = None) -> str:
     parts.extend("  " + label for label in LABELS)
     parts.extend([
         "",
-        "Residual labels that can be accepted, and the support each needs:",
+        "Labels that can be accepted, and the support each needs:",
         "",
     ])
-    parts.extend(_residual_rule_lines())
+    parts.extend(_label_rule_lines())
     parts.extend([
         "",
         "=== CLAIM TYPES ===",

@@ -132,6 +132,30 @@ def test_every_residual_label_with_a_rule_is_named_with_what_it_needs(bundle):
                 assert claim_type in prompt
 
 
+def test_every_label_with_a_contract_is_named_with_what_it_needs(bundle):
+    # Amendment 3: the amendment-2 run never proposed CORRELATION_ERROR on F3a,
+    # and the prompt never said what that label needs. Every label that can be
+    # accepted under its own name is now shown with its support.
+    from backend.acceptance import CONTRACTS, label_rules
+    prompt = build_prompt(bundle, REASON)
+    rules = dict(label_rules())
+    for label, contract in CONTRACTS.items():
+        if contract is not None:
+            assert label in rules
+    correlation = next(line for line in prompt.splitlines()
+                       if line.strip().startswith("CORRELATION_ERROR") and "needs:" in line)
+    assert "uncorrelated_existential" in correlation and "binding_deficit" in correlation
+
+
+def test_the_prompt_says_labels_without_a_rule_are_only_candidate_causes(bundle):
+    from backend.acceptance import DOWNGRADED_LABEL, unowned_labels
+    prompt = build_prompt(bundle, REASON)
+    line = next(line for line in prompt.splitlines() if DOWNGRADED_LABEL in line)
+    for label in unowned_labels():
+        assert label in line
+    assert "UNCERTAIN" not in unowned_labels()
+
+
 def test_the_residual_rules_cover_the_named_ones_and_the_default():
     from backend.acceptance import residual_rules
     labels = [label for label, _c in residual_rules()]

@@ -19,10 +19,14 @@ This module only *reshapes* facts the deterministic pipeline already computes.
 It executes nothing and decides nothing about diagnosis.
 """
 import re
+import sqlite3
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from backend.sql_blocks import PLACEHOLDER, BlockError, split_blocks
+from backend.sql_blocks import (
+    PLACEHOLDER, BlockError, decided_free_aliases, schema_of, split_blocks,
+)
 
 # Packet bounds. The bundle keeps everything; only the LLM packet is trimmed.
 MAX_ROWS_IN_PACKET = 10
@@ -213,7 +217,8 @@ def build_bundle(problem: Dict[str, Any],
                  edge_cases: List[Dict[str, Any]],
                  counterexample: Optional[Dict[str, Any]] = None,
                  schema_items: Optional[List[EvidenceItem]] = None,
-                 history: Optional[List[Dict[str, Any]]] = None) -> EvidenceBundle:
+                 history: Optional[List[Dict[str, Any]]] = None,
+                 db_path: Optional[str] = None) -> EvidenceBundle:
     """Assemble the bundle from what /api/analyze already computes.
 
     Every argument is a dict the deterministic pipeline produced; nothing is
@@ -232,8 +237,8 @@ def build_bundle(problem: Dict[str, Any],
 
     return EvidenceBundle(
         task=task,
-        E_str=(_query_blocks("reference", "R", problem.get("base_query"))
-               + _query_blocks("student", "S", student_query)
+        E_str=(_query_blocks("reference", "R", problem.get("base_query"), db_path)
+               + _query_blocks("student", "S", student_query, db_path)
                + _build_structural(parsing)),
         E_exe=_build_execution(execution, comparison, edge_cases),
         E_prov=_build_provenance(provenance),
@@ -246,7 +251,8 @@ def build_bundle(problem: Dict[str, Any],
 BLOCK_MARKER_RE = re.compile(re.escape(PLACEHOLDER).replace(r"\{\}", r"(\w+)"))
 
 
-def _query_blocks(side: str, prefix: str, sql: Any) -> List[EvidenceItem]:
+def _query_blocks(side: str, prefix: str, sql: Any,
+                  db_path: Optional[str] = None) -> List[EvidenceItem]:
     """The query's blocks under the ids the verifier resolves block fields by.
 
     Repairs and block claims name a block (`target_block`, `student_block`,
@@ -264,8 +270,35 @@ def _query_blocks(side: str, prefix: str, sql: Any) -> List[EvidenceItem]:
         return []
     listed = [{"id": b.id, "parent": b.parent, "context": b.context,
                "text": BLOCK_MARKER_RE.sub(r"\1", b.own_text)} for b in blocks]
+    if db_path:
+        listed = _with_outer_references(listed, blocks, db_path)
     return [EvidenceItem("str.blocks.%s" % side, "query_blocks",
                          {"side": side, "blocks": listed})]
+
+
+def _with_outer_references(listed: List[Dict[str, Any]], blocks, db_path: str
+                           ) -> List[Dict[str, Any]]:
+    """Each nested block with the outer names it refers to (amendment 3).
+
+    An empty list is the fact a correlation diagnosis turns on: the subquery
+    never looks at the outer row. The value comes from the same procedure the
+    verifier's binding claims use, and is left out when that procedure cannot
+    decide -- absence is the honest fact. A database that cannot be opened
+    costs this field only.
+    """
+    try:
+        conn = sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True)
+    except sqlite3.Error:
+        return listed
+    try:
+        schema = schema_of(conn)
+        out = []
+        for entry, block in zip(listed, blocks):
+            free = decided_free_aliases(conn, blocks, block.id, schema) if block.parent else None
+            out.append(entry if free is None else {**entry, "outer_references": sorted(free)})
+        return out
+    finally:
+        conn.close()
 
 
 def _build_structural(parsing: Dict[str, Any]) -> List[EvidenceItem]:

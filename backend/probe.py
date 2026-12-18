@@ -176,7 +176,8 @@ def case_bundle(entry: Dict[str, Any]):
     bundle = build_bundle(problem, wrong, _parsing(gold, wrong),
                           {"base": base.to_dict(), "student": student.to_dict()},
                           comparison, _provenance(entry), edges,
-                          counterexample=counterexample, schema_items=_schema(db))
+                          counterexample=counterexample, schema_items=_schema(db),
+                          db_path=db)
     reason = llm_invocation_reason(comparison, [], [], edges,
                                    query_failed=not student.success)
     instances = (Instance("main", db),) + tuple(
