@@ -30,6 +30,32 @@ def singleton_groups_db(tmp_path):
 
 
 @pytest.fixture
+def extra_join_db(tmp_path):
+    """Singers, the performances some of them gave, and reviews of those.
+
+    Joining `performance` drops the singers who never performed, as on
+    Spider's `concert_singer`. A review refers to a performance, so emptying
+    `performance` is valid only once `review` is empty too.
+    """
+    path = tmp_path / "singers.db"
+    conn = sqlite3.connect(path)
+    conn.executescript("""
+        CREATE TABLE singer (id INTEGER PRIMARY KEY, country TEXT, age INTEGER);
+        CREATE TABLE performance (
+            id INTEGER PRIMARY KEY, singer_id INTEGER REFERENCES singer(id));
+        CREATE TABLE review (
+            id INTEGER PRIMARY KEY, performance_id INTEGER REFERENCES performance(id));
+        INSERT INTO singer VALUES (1, 'France', 25), (2, 'France', 30),
+                                  (3, 'US', 18), (4, 'UK', 40);
+        INSERT INTO performance VALUES (1, 1), (2, 3);
+        INSERT INTO review VALUES (1, 1), (2, 2);
+    """)
+    conn.commit()
+    conn.close()
+    return str(path)
+
+
+@pytest.fixture
 def junction_db(tmp_path):
     """A junction table keyed on both columns, each student liking one friend.
 

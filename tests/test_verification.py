@@ -208,6 +208,34 @@ def test_removing_the_extraneous_join_repairs_the_query():
     assert "Takes" not in report.repair.repaired_sql
 
 
+SINGER_REF = "SELECT DISTINCT country FROM singer WHERE age > 20"
+SINGER_STU = ("SELECT DISTINCT country FROM singer JOIN performance "
+              "ON performance.singer_id = singer.id WHERE age > 20")
+
+
+def _singer_ctx(db):
+    return VerificationContext(reference_sql=SINGER_REF, student_sql=SINGER_STU,
+                               instances=(Instance("main", db),))
+
+
+def test_a_repair_that_keeps_the_extra_table_as_a_cross_join_is_refuted(extra_join_db):
+    # Swapping the extra table's join condition for one copied from WHERE
+    # leaves the table cross-joined. Every row is repeated equally, which
+    # DISTINCT hides, so the repair agrees with the reference until the extra
+    # table is empty. Seen 8 times in the amendment-2 Llama run.
+    repair = {"type": "replace_predicate", "target_block": "S1",
+              "student_predicate": "performance.singer_id = singer.id",
+              "candidate_predicate": "age > 20"}
+    report = verify(_hyp([], repair), _singer_ctx(extra_join_db))
+    assert report.repair.verdict == FALSE and report.repair.rung == "E_cex"
+    assert "performance emptied" in report.repair.reason
+
+
+def test_removing_the_extra_table_survives_the_emptied_table_check(extra_join_db):
+    repair = {"type": "remove_join", "target_block": "S1", "table": "performance"}
+    assert verify(_hyp([], repair), _singer_ctx(extra_join_db)).repair.verdict == TRUE
+
+
 # ── the remaining claim types ────────────────────────────────────────────────
 
 def test_grouping_clause_presence_is_read_from_the_parse():

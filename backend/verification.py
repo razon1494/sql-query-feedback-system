@@ -33,7 +33,8 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple
 
 from backend.evidence import EvidenceBundle, EvidenceItem
 from backend.instances import (
-    Instance, Observation, find_instance, generate_counterexample, observe, open_instance,
+    Instance, Observation, emptied_table_instances, find_instance, generate_counterexample,
+    observe, open_instance,
 )
 from backend.repairs import FALSE_EDIT, OK, REPAIRERS, RepairEdit, replace_anywhere
 from backend.sql_blocks import (
@@ -387,14 +388,26 @@ def _refute_repair(repaired: str, facts: _Facts) -> Optional[RepairResult]:
     accident. A constructed, constraint-valid instance that separates them is
     a verified conflict, so finding one makes the repair FALSE. Not finding
     one proves nothing and changes nothing.
+
+    Tables the repaired query reads and the reference does not are tried
+    empty first: a repair that keeps such a table as a cross join survives
+    every single-row mutation.
     """
-    found = generate_counterexample(facts.ctx.instances[0], facts.ctx.reference_sql, repaired)
-    if not found:
+    base, reference = facts.ctx.instances[0], facts.ctx.reference_sql
+    instance = next((i for i in emptied_table_instances(base, reference, repaired)
+                     if _separates(observe(i, reference, repaired))), None)
+    if instance is None:
+        found = generate_counterexample(base, reference, repaired)
+        instance = found[0] if found else None
+    if instance is None:
         return None
-    instance, _obs = found
     return RepairResult(FALSE, "E_cex", True, "repaired query still differs from the "
                         "reference on a constructed instance (%s)"
                         % instance.mutations[-1].description, repaired)
+
+
+def _separates(obs: Observation) -> bool:
+    return obs.valid and bool(obs.diverges)
 
 
 def _reference_rows(obs: Observation) -> int:

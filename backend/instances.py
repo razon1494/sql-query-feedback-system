@@ -373,6 +373,74 @@ def _candidate_mutations(base: Instance, reference_sql: str,
                            "row %d of %s has NULL %s" % (rowid, table, column))
 
 
+def _block_tables(sql: str, prefix: str) -> Optional[List[str]]:
+    """Every table a query reads, lowercased, or None if it cannot be split."""
+    try:
+        return [t.lower() for block in split_blocks(sql, prefix) for _a, t in block.tables]
+    except BlockError:
+        return None
+
+
+def _referrers(db_path: str) -> Dict[str, List[str]]:
+    """For each table, the tables whose foreign keys point at it."""
+    conn = _read_only(db_path)
+    try:
+        names = [r[0] for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'")]
+        referrers: Dict[str, List[str]] = {}
+        for name in names:
+            try:
+                keys = conn.execute("PRAGMA foreign_key_list([%s])" % name).fetchall()
+            except sqlite3.Error:
+                continue
+            for parent in {k[2].lower() for k in keys} - {name.lower()}:
+                referrers.setdefault(parent, []).append(name)
+        return referrers
+    finally:
+        conn.close()
+
+
+def _emptying_order(table: str, referrers: Dict[str, List[str]]) -> List[str]:
+    """`table` and every table that refers to it, referrers first, so that
+    no foreign key is left dangling."""
+    order: List[str] = []
+    seen: set = set()
+
+    def visit(name: str) -> None:
+        if name.lower() in seen:
+            return
+        seen.add(name.lower())
+        for child in referrers.get(name.lower(), []):
+            visit(child)
+        order.append(name)
+
+    visit(table)
+    return order
+
+
+def emptied_table_instances(base: Instance, reference_sql: str,
+                            other_sql: str) -> List[Instance]:
+    """One instance per table `other_sql` reads and the reference does not,
+    with that table empty.
+
+    A query that keeps an unneeded table as a cross join repeats every row
+    equally. DISTINCT, MIN, MAX, AVG and a top-1 by count all hide that, and
+    deleting or copying single rows keeps it uniform, so only an empty table
+    shows the difference. Tables that refer to it are emptied first.
+    """
+    reference, other = _block_tables(reference_sql, "R"), _block_tables(other_sql, "S")
+    if reference is None or other is None:
+        return []
+    extra = [t for k, t in enumerate(other) if t not in reference and t not in other[:k]]
+    if not extra:
+        return []
+    referrers = _referrers(base.base_path)
+    return [Instance("cex.empty.%s" % table, base.base_path, base.mutations + tuple(
+                Mutation("DELETE FROM [%s]" % name, "%s emptied" % name)
+                for name in _emptying_order(table, referrers)))
+            for table in extra]
+
+
 def generate_counterexample(base: Instance, reference_sql: str, student_sql: str,
                             budget: int = GENERATION_BUDGET,
                             on_candidate: Optional[Callable[[Instance], None]] = None

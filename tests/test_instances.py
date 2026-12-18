@@ -14,8 +14,8 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from backend.instances import (                                    # noqa: E402
-    Instance, Mutation, boundary_targets, duplicate_row_inserts, generate_counterexample,
-    observe,
+    Instance, Mutation, boundary_targets, duplicate_row_inserts, emptied_table_instances,
+    generate_counterexample, observe,
 )
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -189,3 +189,23 @@ def test_a_group_on_a_junction_table_can_be_grown(junction_db):
     never = "SELECT student_id FROM likes GROUP BY student_id HAVING COUNT(*) < 1"
     assert observe(base, ref, never).diverges is False
     assert generate_counterexample(base, ref, never) is not None
+
+
+# ── emptied extra tables ─────────────────────────────────────────────────────
+
+EXTRA_REF = "SELECT DISTINCT country FROM singer WHERE age > 20"
+EXTRA_STU = ("SELECT DISTINCT country FROM singer JOIN performance "
+             "ON age > 20 WHERE age > 20")
+
+
+def test_an_extra_table_is_emptied_after_the_tables_that_refer_to_it(extra_join_db):
+    [instance] = emptied_table_instances(Instance("main", extra_join_db), EXTRA_REF, EXTRA_STU)
+    assert [m.description for m in instance.mutations] == ["review emptied",
+                                                           "performance emptied"]
+    obs = observe(instance, EXTRA_REF, EXTRA_STU)
+    assert obs.valid and obs.diverges
+
+
+def test_no_table_is_emptied_when_both_queries_read_the_same_tables(extra_join_db):
+    assert emptied_table_instances(Instance("main", extra_join_db), EXTRA_REF,
+                                   "SELECT DISTINCT country FROM singer WHERE age >= 20") == []
