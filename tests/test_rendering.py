@@ -163,6 +163,16 @@ def test_a_rejection_says_only_that_the_query_is_wrong():
 
 # ── instructor trace and audit record ───────────────────────────────────────
 
+def test_the_audit_names_the_candidate_only_rule_for_an_unowned_label():
+    # Amendment 2: an instructor must see why HAVING_WHERE_CONFUSION was
+    # accepted at all, and that only a candidate cause could be released.
+    from backend.rendering import _rule_dict
+    rule = _rule_dict("HAVING_WHERE_CONFUSION")
+    assert rule["candidate_only"] is True and rule["min_rung"] == "E_exe"
+    assert rule["source"].startswith("Amendment 2")
+    assert _rule_dict("CORRELATION_ERROR")["candidate_only"] is False
+
+
 def test_the_instructor_trace_carries_the_whole_story():
     decision = _decision()
     trace = render_instructor(decision, _hyp(), decision.report, STUDENT, REFERENCE)

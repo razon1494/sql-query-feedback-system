@@ -37,6 +37,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Sequence
 
+from backend.acceptance import residual_rules
 from backend.hypothesis import (                                  # noqa: F401
     CLAIM_TYPES, LABELS, RECOMMENDATIONS, REPAIR_TYPES, RESIDUAL_PREFIX,
     Hypothesis, HypothesisError, parse_hypothesis,
@@ -127,6 +128,26 @@ BLOCK_FIELD_RULE = (
     "A repair's student_predicate is copied exactly from that block's text.")
 
 
+def _residual_rule_lines() -> List[str]:
+    """Each Other- label that can be accepted, and the support it needs.
+
+    Read from the acceptance rule itself (amendment 2): the full Llama run of
+    2026-12-17 never used an Other- label when the prompt named only one, as an
+    example, so the model is now told which residual labels can be accepted."""
+    out = []
+    for label, contract in residual_rules():
+        needs = []
+        for obligation in contract.obligations:
+            either = " or ".join(sorted(obligation.claim_types))
+            if obligation.repair != "no":
+                either += " claim, or a verified repair"
+            else:
+                either += " claim"
+            needs.append("%s (%s)" % (obligation.name, either))
+        out.append("  %-26s needs: %s" % (label, "; ".join(needs)))
+    return out
+
+
 def _evidence_id_lines(bundle) -> List[str]:
     """Every citable id the packet shows, with its channel.
 
@@ -178,6 +199,12 @@ def build_prompt(bundle, reason: str, complaint: Optional[str] = None) -> str:
         "",
     ])
     parts.extend("  " + label for label in LABELS)
+    parts.extend([
+        "",
+        "Residual labels that can be accepted, and the support each needs:",
+        "",
+    ])
+    parts.extend(_residual_rule_lines())
     parts.extend([
         "",
         "=== CLAIM TYPES ===",

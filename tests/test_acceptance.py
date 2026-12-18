@@ -16,7 +16,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from backend.acceptance import (                                      # noqa: E402
-    ABSTAIN, ACCEPT, CONTRACTS, DOWNGRADED_LABEL, REJECT, contract_for,
+    ABSTAIN, ACCEPT, CONTRACTS, DOWNGRADED_LABEL, REJECT, acceptance_path, contract_for,
     decide, decide_all, hybrid_output,
 )
 from backend.hypothesis import LABELS, UNCERTAIN, parse_hypothesis     # noqa: E402
@@ -129,13 +129,38 @@ def test_the_minimum_rung_is_enforced():
     assert decide(_hyp(["JOIN_TYPE_CONFUSION"], claims), on_cex).outcome == ACCEPT
 
 
-def test_a_label_with_no_checkable_obligation_always_abstains():
+GROUPING = [{"type": "grouping_clause_present", "block": "S1", "present": False}]
+
+
+def test_a_label_with_no_checkable_obligation_is_only_a_candidate_cause():
+    # Amendment 2: the label cannot be checked, but a verified local repair can,
+    # so the repair is released under Other-Candidate-Cause, never the label.
     report = _report([_claim(0, "grouping_clause_present")], _repair())
-    hyp = _hyp(["GROUPING_ERROR"], [{"type": "grouping_clause_present", "block": "S1",
-                                    "present": False}], REPAIR)
-    decision = decide(hyp, report)
+    decision = decide(_hyp(["GROUPING_ERROR"], GROUPING, REPAIR), report)
+    assert decision.outcome == ACCEPT and decision.downgraded
+    assert decision.labels == (DOWNGRADED_LABEL,)
+
+
+def test_a_label_with_no_checkable_obligation_stays_unnamed_even_when_it_discriminates():
+    rival = (_hyp(["MISSING_JOIN_CONDITION"], (), REPAIR), _report((), _repair(FALSE)))
+    decision = decide(_hyp(["GROUPING_ERROR"], GROUPING, REPAIR),
+                      _report([_claim(0, "grouping_clause_present")], _repair()),
+                      competitors=[rival])
+    assert decision.outcome == ACCEPT and decision.labels == (DOWNGRADED_LABEL,)
+
+
+def test_a_label_with_no_checkable_obligation_and_no_verified_repair_abstains():
+    report = _report([_claim(0, "grouping_clause_present")])
+    decision = decide(_hyp(["GROUPING_ERROR"], GROUPING), report)
     assert decision.outcome == ABSTAIN
     assert any("no acceptance path" in r for r in decision.reasons)
+
+
+def test_the_acceptance_path_marks_unowned_labels_candidate_only():
+    contract, candidate_only = acceptance_path("HAVING_WHERE_CONFUSION")
+    assert contract is not None and candidate_only
+    assert acceptance_path("CORRELATION_ERROR") == (contract_for("CORRELATION_ERROR"), False)
+    assert acceptance_path("NOT_A_LABEL") == (None, False)
 
 
 # ── independent support per label (Sec. 8.2) ─────────────────────────────────

@@ -29,7 +29,7 @@ import sqlite3
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Sequence, Tuple
 
-from backend.acceptance import ABSTAIN, ACCEPT, REJECT, Decision, contract_for
+from backend.acceptance import ABSTAIN, ACCEPT, REJECT, Decision, acceptance_path
 from backend.sql_blocks import BlockError, find_block, split_blocks
 from backend.verification import TRUE, VerificationReport
 
@@ -368,13 +368,14 @@ def _blocks_dict(sql: str, prefix: str) -> List[Dict[str, Any]]:
 
 
 def _rule_dict(label: Optional[str]) -> Dict[str, Any]:
-    contract = contract_for(label) if label else None
+    contract, candidate_only = acceptance_path(label) if label else (None, False)
     if contract is None:
         return {"label": label, "min_rung": None, "source": "no LLM acceptance path",
-                "obligations": []}
+                "obligations": [], "candidate_only": False}
     return {"label": label, "min_rung": contract.min_rung, "source": contract.source,
             "obligations": [{"name": o.name, "claim_types": sorted(o.claim_types),
-                             "repair": o.repair} for o in contract.obligations]}
+                             "repair": o.repair} for o in contract.obligations],
+            "candidate_only": candidate_only}
 
 
 def _hypothesis_dict(h) -> Dict[str, Any]:

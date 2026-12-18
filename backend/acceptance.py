@@ -30,10 +30,13 @@ one, and it is stated where it is made:
   With no competitor at all, the repair supports only a candidate cause and
   the label is downgraded to an `Other-` label.
 * A label with no checkable obligation in the claim registry has no LLM
-  acceptance path and always abstains. That covers labels the deterministic
-  core already owns (grouping, HAVING/WHERE, set operations, ...), and
+  acceptance path of its own. That covers labels the deterministic core
+  already owns (grouping, HAVING/WHERE, set operations, ...), and
   NULL_SAFETY_ERROR, whose obligation -- a NULL-bearing instance showing an
-  UNKNOWN-induced divergence -- no registered claim type can state.
+  UNKNOWN-induced divergence -- no registered claim type can state. Since
+  amendment 2 (2026-12-17) such a label is not withheld outright: if its
+  verified local repair discriminates, the repair is released under
+  Other-Candidate-Cause, and the unchecked label is never shown.
 """
 from dataclasses import dataclass, field
 from itertools import product
@@ -122,6 +125,36 @@ def contract_for(label: str) -> Optional[Contract]:
     if label in CONTRACTS:
         return CONTRACTS[label]
     return _RESIDUAL_DEFAULT if is_residual_label(label) else None
+
+
+def residual_rules() -> List[Tuple[str, Contract]]:
+    """Every Other- label with a rule of its own, then the default for the rest.
+
+    Read by the prompt (amendment 2), so the model is shown exactly the
+    residual labels that can be accepted and what each needs."""
+    named = sorted((label, c) for label, c in _CONTRACTS.items() if is_residual_label(label))
+    return named + [("any other Other- label", _RESIDUAL_DEFAULT)]
+
+
+# Amendment 2 (2026-12-17): a vocabulary label with no checkable obligation no
+# longer abstains outright. Its verified local repair is still worth showing a
+# student, but the label itself was never checked, so the repair is released
+# only under Other-Candidate-Cause, whatever it discriminates against.
+_UNOWNED_FALLBACK = Contract(
+    (ATTRIBUTION,), "E_exe",
+    "Amendment 2: a label with no acceptance path is released only as a candidate "
+    "cause, on a verified local repair")
+
+
+def acceptance_path(label: str) -> Tuple[Optional[Contract], bool]:
+    """(contract, candidate_only) for a model-proposed label.
+
+    candidate_only is True when the label has no contract of its own and may
+    be accepted only through the amendment-2 fallback, as a candidate cause."""
+    contract = contract_for(label)
+    if contract is None and label in CONTRACTS:
+        return _UNOWNED_FALLBACK, True
+    return contract, False
 
 
 # ══════════════════════════════════════════════════════════════════════
@@ -231,12 +264,16 @@ def decide(hypothesis, report: VerificationReport,
     discrimination = _discrimination(hypothesis, competitors)
     options = []
     for label in proposed:
-        contract = contract_for(label)
+        contract, candidate_only = acceptance_path(label)
         if contract is None:
             return outcome(ABSTAIN, ["%s has no acceptance path for a model-proposed "
                                      "label" % label])
         label_options = _label_options(contract, report, discrimination)
         if not label_options:
+            if candidate_only:
+                return outcome(ABSTAIN, ["%s has no acceptance path for a model-proposed "
+                                         "label, and no verified repair to release as a "
+                                         "candidate cause" % label])
             return outcome(ABSTAIN, ["%s: obligations not discharged at %s or above "
                                      "(repair %s)" % (label, contract.min_rung, discrimination)])
         options.append(label_options)
@@ -247,6 +284,18 @@ def decide(hypothesis, report: VerificationReport,
     return _accepted(report, chosen, discrimination, proposed)
 
 
+def _released_as(label: str, items: FrozenSet[str], report: VerificationReport,
+                 discrimination: str) -> str:
+    """The label actually shown: the proposed one, or the candidate-cause label."""
+    contract, candidate_only = acceptance_path(label)
+    if candidate_only:
+        return DOWNGRADED_LABEL
+    attributed = _rests_on_repair(items, report) and ATTRIBUTION in contract.obligations
+    if attributed and discrimination == "candidate" and not is_residual_label(label):
+        return DOWNGRADED_LABEL
+    return label
+
+
 def _rests_on_repair(items: FrozenSet[str], report: VerificationReport) -> bool:
     """True when a repair discharges the label: the repair field, or the same
     edit stated as a repair_eliminates_divergence claim."""
@@ -255,20 +304,20 @@ def _rests_on_repair(items: FrozenSet[str], report: VerificationReport) -> bool:
 
 
 def _accepted(report, chosen, discrimination, proposed) -> Decision:
-    released, downgraded = [], False
+    released, notes = [], []
     for label, (items, _sigma) in zip(proposed, chosen):
-        attributed = (_rests_on_repair(items, report)
-                      and ATTRIBUTION in contract_for(label).obligations)
-        if attributed and discrimination == "candidate" and not is_residual_label(label):
-            label, downgraded = DOWNGRADED_LABEL, True
-        if label not in released:
-            released.append(label)
+        shown = _released_as(label, items, report, discrimination)
+        if shown != label:
+            notes.append("%s has no acceptance path of its own: released as a candidate "
+                         "cause" % label if acceptance_path(label)[1] else
+                         "no competing hypothesis to discriminate against: "
+                         "released as a candidate cause")
+        if shown not in released:
+            released.append(shown)
     sigma = min((s for _i, s in chosen), key=_rank)
     reasons = ["%s supported by %s" % (lab, ", ".join(sorted(items)))
-               for lab, (items, _s) in zip(proposed, chosen)]
-    if downgraded:
-        reasons.append("no competing hypothesis to discriminate against: "
-                       "released as a candidate cause")
+               for lab, (items, _s) in zip(proposed, chosen)] + notes
+    downgraded = bool(notes)
     return Decision(ACCEPT, proposed, tuple(released), sigma, downgraded,
                     tuple(reasons), report)
 

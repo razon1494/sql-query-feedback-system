@@ -118,6 +118,27 @@ def test_the_closed_vocabulary_and_the_citable_ids_are_both_shown(bundle):
         assert item.id in prompt
 
 
+def test_every_residual_label_with_a_rule_is_named_with_what_it_needs(bundle):
+    # Amendment 2: the full Llama run never used an Other- label, because the
+    # prompt named none but Predicate-Boundary, and that only as an example.
+    from backend.acceptance import residual_rules
+    prompt = build_prompt(bundle, REASON)
+    rules = residual_rules()
+    assert rules, "no residual rules to show"
+    for label, contract in rules:
+        assert label in prompt
+        for obligation in contract.obligations:
+            for claim_type in obligation.claim_types:
+                assert claim_type in prompt
+
+
+def test_the_residual_rules_cover_the_named_ones_and_the_default():
+    from backend.acceptance import residual_rules
+    labels = [label for label, _c in residual_rules()]
+    assert "Other-Extraneous-Join" in labels and "Other-Predicate-Boundary" in labels
+    assert labels[-1] == "any other Other- label"
+
+
 def test_the_prompt_says_why_the_model_was_called(bundle):
     assert REASON in build_prompt(bundle, REASON)
 
