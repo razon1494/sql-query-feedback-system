@@ -163,6 +163,17 @@ def test_a_repair_with_no_competitor_supports_only_a_candidate_cause():
     assert decision.labels == (DOWNGRADED_LABEL,)
 
 
+def test_a_repair_stated_as_a_claim_is_also_only_a_candidate_cause():
+    # The same edit, stated as a repair_eliminates_divergence claim instead of
+    # in the repair field, must not escape the Sec. 7.4 downgrade.
+    claims = [{"type": "repair_eliminates_divergence",
+               "student_predicate": "a > 1", "reference_predicate": "a >= 1"}]
+    report = _report([_claim(0, "repair_eliminates_divergence", rung="E_exe")])
+    decision = decide(_hyp(["MISSING_OR_WEAKENED_PREDICATE"], claims), report)
+    assert decision.outcome == ACCEPT and decision.downgraded
+    assert decision.labels == (DOWNGRADED_LABEL,)
+
+
 def test_a_repair_that_beats_its_competitor_keeps_its_label():
     rival = (_hyp(["MISSING_JOIN_CONDITION"], (), REPAIR), _report((), _repair(FALSE)))
     decision = decide(_hyp(["MISSING_OR_WEAKENED_PREDICATE"], (), REPAIR),

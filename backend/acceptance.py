@@ -247,10 +247,18 @@ def decide(hypothesis, report: VerificationReport,
     return _accepted(report, chosen, discrimination, proposed)
 
 
+def _rests_on_repair(items: FrozenSet[str], report: VerificationReport) -> bool:
+    """True when a repair discharges the label: the repair field, or the same
+    edit stated as a repair_eliminates_divergence claim."""
+    claim_types = {"claim:%d" % c.index: c.type for c in report.claims}
+    return any(i == REPAIR_ITEM or claim_types.get(i) == REPAIR_CLAIM for i in items)
+
+
 def _accepted(report, chosen, discrimination, proposed) -> Decision:
     released, downgraded = [], False
     for label, (items, _sigma) in zip(proposed, chosen):
-        attributed = REPAIR_ITEM in items and ATTRIBUTION in contract_for(label).obligations
+        attributed = (_rests_on_repair(items, report)
+                      and ATTRIBUTION in contract_for(label).obligations)
         if attributed and discrimination == "candidate" and not is_residual_label(label):
             label, downgraded = DOWNGRADED_LABEL, True
         if label not in released:
