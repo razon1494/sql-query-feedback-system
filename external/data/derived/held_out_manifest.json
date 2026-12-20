@@ -1,0 +1,13 @@
+{
+  "cases": 533,
+  "families": {
+    "F3a": 38,
+    "F3b": 81,
+    "F3c": 414
+  },
+  "databases": 40,
+  "corpus_sha256": "0d282e6f95c3a3340ac5be18be7fea992d12db2c9bd000bdb646ec1fde039cf5",
+  "sample_sha256": "57d1f4b4e13380aa8aca75669783116960ea59ae3f34bbe2c2b09808c386245f",
+  "case_ids_sha256": "42ad425bd5121e4b06541c4615b1ea89aca0f0c52d297a1faa74a7cb406002e6",
+  "sealed": "2026-12-20"
+}

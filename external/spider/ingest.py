@@ -43,7 +43,10 @@ DEFAULT_SPIDER_ROOT = os.path.join(_EXTERNAL_DIR, "data", "spider")
 _SPLIT_FILES = {
     "dev": "dev.json",
     "train": "train_spider.json",
+    "test": "test.json",
 }
+# The test split's databases ship in a folder of their own.
+_DATABASE_DIRS = {"test": "test_database"}
 
 
 @dataclass
@@ -76,8 +79,8 @@ def _examples_file(root: str, split: str) -> str:
     return os.path.join(root, _SPLIT_FILES[split])
 
 
-def sqlite_path_for(root: str, db_id: str) -> str:
-    return os.path.join(root, "database", db_id, f"{db_id}.sqlite")
+def sqlite_path_for(root: str, db_id: str, split: str = "dev") -> str:
+    return os.path.join(root, _DATABASE_DIRS.get(split, "database"), db_id, f"{db_id}.sqlite")
 
 
 def is_present(root: Optional[str] = None, split: str = "dev") -> bool:
@@ -134,7 +137,7 @@ def load_examples(root: Optional[str] = None, split: str = "dev",
     for ex in data:
         db_id = ex["db_id"]
         gold = ex.get("query") or ex.get("gold") or ex.get("sql_str") or ""
-        sqlite_path = sqlite_path_for(root, db_id)
+        sqlite_path = sqlite_path_for(root, db_id, split)
         if require_sqlite and not os.path.exists(sqlite_path):
             continue
 

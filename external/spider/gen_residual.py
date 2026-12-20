@@ -664,6 +664,19 @@ def _print_sample_report(drawn: List[Dict], per_family: int) -> None:
               % ", ".join(short))
 
 
+HELD_OUT_SPLIT = "test"
+
+
+def _check_held_out(source: str, reserve_split: Optional[str], save: bool) -> None:
+    """The held-out set holds unseen cases only, and is generated once."""
+    if source != "spider" or reserve_split:
+        raise ValueError("the held-out split takes --source spider and no reserve: the "
+                         "university bank and the other splits are development data")
+    path = os.path.join(_DERIVED_DIR, "residual_probe_%s.json" % HELD_OUT_SPLIT)
+    if save and os.path.exists(path):
+        raise FileExistsError("the held-out corpus already exists: %s" % path)
+
+
 def main(root=None, split="dev", limit=None, save=True,
          source="both", reserve_split=None,
          reserve_families=("F3a",), sample_n=None) -> Dict:
@@ -680,6 +693,8 @@ def main(root=None, split="dev", limit=None, save=True,
     nothing here is trained, the splits are disjoint, and the cases are not
     chosen after seeing which families came out thin.
     """
+    if split == HELD_OUT_SPLIT:
+        _check_held_out(source, reserve_split, save)
     corpus = generate(root, split=split, limit=limit, source=source)
     if reserve_split:
         corpus.extend(generate(root, split=reserve_split, limit=limit,

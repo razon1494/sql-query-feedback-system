@@ -1,0 +1,34 @@
+{
+  "families": {
+    "F3a": {
+      "generated": 46,
+      "residual": 38,
+      "latent": 7,
+      "non_residual": 1
+    },
+    "F3b": {
+      "generated": 173,
+      "latent": 90,
+      "residual": 81,
+      "non_residual": 2
+    },
+    "F3c": {
+      "generated": 677,
+      "residual": 414,
+      "exec_error": 81,
+      "latent": 182
+    }
+  },
+  "total_generated": 896,
+  "total_residual": 533,
+  "source": "spider",
+  "residual_by_source": {
+    "university": 0,
+    "spider": 533
+  },
+  "sample": {
+    "per_family_target": 30,
+    "seed": 20260916,
+    "drawn": 90
+  }
+}

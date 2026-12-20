@@ -48,6 +48,8 @@ external/data/derived/*
 !external/data/derived/spider_alternates_dev_summary.json
 !external/data/derived/spider_wrong_dev_summary.json
 !external/data/derived/residual_summary_dev.json
+!external/data/derived/residual_summary_test.json
+!external/data/derived/held_out_manifest.json
 # The residual corpus and its adjudication packet stay out on purpose. The
 # corpus and sample are bulky and regenerate from a fixed seed. The packet is
 # different: sheet_rater*.csv and answer_key.csv are the blind sheets and the
