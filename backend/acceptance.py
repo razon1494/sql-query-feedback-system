@@ -136,23 +136,6 @@ def residual_rules() -> List[Tuple[str, Contract]]:
     return named + [("any other Other- label", _RESIDUAL_DEFAULT)]
 
 
-def label_rules() -> List[Tuple[str, Contract]]:
-    """Every label that can be accepted under its own name, with its contract:
-    vocabulary labels in vocabulary order, then the residual rules.
-
-    Read by the prompt (amendment 3, 2026-12-18). Amendment 2 showed only the
-    residual rules, and in the run that followed the model never proposed
-    CORRELATION_ERROR on F3a: nothing told it what that label needs."""
-    named = [(label, CONTRACTS[label]) for label in LABELS if CONTRACTS.get(label)]
-    return named + residual_rules()
-
-
-def unowned_labels() -> List[str]:
-    """Vocabulary labels with no contract, which amendment 2 releases only as
-    a candidate cause. UNCERTAIN is a declaration, not a diagnosis."""
-    return [label for label in LABELS if CONTRACTS[label] is None and label != UNCERTAIN]
-
-
 # Amendment 2 (2026-12-17): a vocabulary label with no checkable obligation no
 # longer abstains outright. Its verified local repair is still worth showing a
 # student, but the label itself was never checked, so the repair is released

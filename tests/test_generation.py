@@ -132,67 +132,6 @@ def test_every_residual_label_with_a_rule_is_named_with_what_it_needs(bundle):
                 assert claim_type in prompt
 
 
-def test_every_label_with_a_contract_is_named_with_what_it_needs(bundle):
-    # Amendment 3: the amendment-2 run never proposed CORRELATION_ERROR on F3a,
-    # and the prompt never said what that label needs. Every label that can be
-    # accepted under its own name is now shown with its support.
-    from backend.acceptance import CONTRACTS, label_rules
-    prompt = build_prompt(bundle, REASON)
-    rules = dict(label_rules())
-    for label, contract in CONTRACTS.items():
-        if contract is not None:
-            assert label in rules
-    correlation = next(line for line in prompt.splitlines()
-                       if line.strip().startswith("CORRELATION_ERROR") and "needs:" in line)
-    assert "uncorrelated_existential" in correlation and "binding_deficit" in correlation
-
-
-def test_the_prompt_says_labels_without_a_rule_are_only_candidate_causes(bundle):
-    from backend.acceptance import DOWNGRADED_LABEL, unowned_labels
-    prompt = build_prompt(bundle, REASON)
-    line = next(line for line in prompt.splitlines() if DOWNGRADED_LABEL in line)
-    for label in unowned_labels():
-        assert label in line
-    assert "UNCERTAIN" not in unowned_labels()
-
-
-def test_every_claim_and_repair_type_is_explained_where_it_is_listed(bundle):
-    # Amendment 4: the amendment-3 run had the right label on 165 F3a cases and
-    # claimed binding_deficit on every one, where uncorrelated_existential was
-    # the claim that held. The prompt gave each claim's fields, not its meaning.
-    from backend.generation import CLAIM_MEANINGS, REPAIR_MEANINGS
-    assert set(CLAIM_MEANINGS) == set(CLAIM_TYPES)
-    assert set(REPAIR_MEANINGS) == set(REPAIR_TYPES)
-    lines = build_prompt(bundle, REASON).splitlines()
-    for name, meaning in {**CLAIM_MEANINGS, **REPAIR_MEANINGS}.items():
-        at = next(i for i, line in enumerate(lines)
-                  if line.strip().startswith(name + " ") and "requires:" in line)
-        assert lines[at + 1].strip() == meaning
-
-
-def test_the_predicate_rule_is_the_one_the_repair_checker_applies(bundle):
-    # 152 repairs of the amendment-3 run gave a bare column, and 208 of the
-    # amendment-2 run were not one comparison. Every example is run through the
-    # checker, so the prompt cannot promise what the checker refuses.
-    from backend.generation import PREDICATE_EXAMPLES, PREDICATE_RULE
-    from backend.repairs import is_atomic_predicate
-    assert PREDICATE_RULE in build_prompt(bundle, REASON)
-    assert PREDICATE_EXAMPLES
-    for example in PREDICATE_EXAMPLES:
-        assert example in PREDICATE_RULE
-        assert is_atomic_predicate(example)
-    for refused in ("x", "a.x = b.y AND a.z = 1", "a.x IN (SELECT y FROM b)"):
-        assert not is_atomic_predicate(refused)
-
-
-def test_the_explanations_name_no_label_and_no_test_family():
-    # General rules, not hints: a meaning must not say which label to choose.
-    from backend.generation import CLAIM_MEANINGS, PREDICATE_RULE, REPAIR_MEANINGS
-    text = " ".join([*CLAIM_MEANINGS.values(), *REPAIR_MEANINGS.values(), PREDICATE_RULE])
-    for banned in (*LABELS, "Other-", "F3a", "F3b", "F3c"):
-        assert banned not in text
-
-
 def test_the_residual_rules_cover_the_named_ones_and_the_default():
     from backend.acceptance import residual_rules
     labels = [label for label, _c in residual_rules()]

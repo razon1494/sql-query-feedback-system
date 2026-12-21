@@ -357,20 +357,6 @@ def compiles(conn: sqlite3.Connection, sql: str) -> Optional[str]:
         return str(exc)
 
 
-def decided_free_aliases(conn: sqlite3.Connection, blocks: Tuple[Block, ...],
-                         block_id: str, schema: Mapping[str, FrozenSet[str]]
-                         ) -> Optional[Set[str]]:
-    """Aliases outside block `block_id` that it references, only when the text
-    procedure and SQLite's binder agree; None when either cannot tell or they
-    disagree. The verifier's binding claims and the bundle's block listing
-    both read this, so the evidence never shows a fact the verifier would not."""
-    text = free_aliases(blocks, block_id, schema)
-    engine = engine_free_references(conn, blocks, block_id)
-    if text is None or engine is None or engine != bool(text):
-        return None
-    return text
-
-
 def engine_free_references(conn: sqlite3.Connection, blocks: Tuple[Block, ...],
                            block_id: str) -> Optional[bool]:
     """Does the block reference anything outside itself, per SQLite's binder?

@@ -38,8 +38,8 @@ from backend.instances import (
 )
 from backend.repairs import FALSE_EDIT, OK, REPAIRERS, RepairEdit, replace_anywhere
 from backend.sql_blocks import (
-    Block, BlockError, compiles, decided_free_aliases, find_block,
-    schema_of, split_blocks, unquote,
+    Block, BlockError, compiles, engine_free_references, find_block,
+    free_aliases, schema_of, split_blocks, unquote,
 )
 
 TRUE, FALSE, UNKNOWN = "TRUE", "FALSE", "UNKNOWN"
@@ -138,7 +138,12 @@ class _Facts:
 
     def binding(self, side: str, block: Block) -> Optional[Set[str]]:
         """Free aliases of `block`, only when text and engine agree."""
-        return decided_free_aliases(self.conn, self.blocks(side), block.id, self.schema)
+        blocks = self.blocks(side)
+        text = free_aliases(blocks, block.id, self.schema)
+        engine = engine_free_references(self.conn, blocks, block.id)
+        if text is None or engine is None or engine != bool(text):
+            return None
+        return text
 
 
 def _split(sql: str, prefix: str) -> Optional[Tuple[Block, ...]]:

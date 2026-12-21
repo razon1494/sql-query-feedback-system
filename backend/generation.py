@@ -35,10 +35,9 @@ here changes.
 import json
 import re
 from dataclasses import dataclass, field
-from types import MappingProxyType
-from typing import Any, Dict, List, Mapping, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence
 
-from backend.acceptance import DOWNGRADED_LABEL, label_rules, unowned_labels
+from backend.acceptance import residual_rules
 from backend.hypothesis import (                                  # noqa: F401
     CLAIM_TYPES, LABELS, RECOMMENDATIONS, REPAIR_TYPES, RESIDUAL_PREFIX,
     Hypothesis, HypothesisError, parse_hypothesis,
@@ -106,62 +105,8 @@ class StubModel:
 
 # ── prompt construction ──────────────────────────────────────────────────────
 
-# Amendment 4. What each claim asserts, in the terms its verifier in
-# verification.py checks, so a model is not left to infer it from field names.
-# General statements only: none names a label or says when to choose one.
-CLAIM_MEANINGS: Mapping[str, str] = MappingProxyType({
-    "binding_deficit":
-        "The reference block refers to an outer table or alias and the student block does "
-        "not. False when the reference block's outer_references is empty too. "
-        "missing_outer_alias is that table or alias, not a column.",
-    "divisor_element_missing":
-        "A row of the student's result lacks an element it should have, as a tuple_witness "
-        "in the evidence lists.",
-    "extraneous_join":
-        "The student block joins a table that the matching reference block does not use.",
-    "grouping_clause_present":
-        "The block has a GROUP BY (present: true) or has none (present: false).",
-    "instance_discriminates":
-        "The two queries return different results on this database. instance is main, or the "
-        "name of a constructed database: the part after exe.comparison. in its evidence id.",
-    "join_type_difference":
-        "Both queries join, with different kinds of join. Each field is INNER, LEFT, RIGHT, "
-        "FULL or CROSS. One table more or fewer is not a different kind of join.",
-    "repair_eliminates_divergence":
-        "Replacing student_predicate with reference_predicate, and nothing else, makes the "
-        "student's query return what the reference returns.",
-    "task_expresses_universal_coverage":
-        "The question asks for rows related to every member of a set. source is where it "
-        "says so.",
-    "uncorrelated_existential":
-        "The student block is the subquery of an EXISTS or NOT EXISTS and refers to nothing "
-        "outside itself: its outer_references is empty. The reference block does not matter.",
-    "unmatched_key_counterexample":
-        "The two queries return different results on this instance, and unmatched_key is a "
-        "value in one of the rows that differ.",
-})
-
-REPAIR_MEANINGS: Mapping[str, str] = MappingProxyType({
-    "add_correlation":
-        "Adds candidate_predicate to the WHERE of target_block. It compares a column of the "
-        "subquery with a column of the outer query.",
-    "remove_join":
-        "Removes the join of table, with its ON condition, from target_block.",
-    "replace_predicate":
-        "Replaces student_predicate with candidate_predicate in target_block.",
-})
-
-# What repairs.is_atomic_predicate accepts; the tests run each example through it.
-PREDICATE_EXAMPLES = ("a.x = b.y", "a.x >= 5")
-PREDICATE_RULE = (
-    "Every predicate, in a claim or a repair, is one full comparison with both sides "
-    "written out, such as %s. A column name alone is not a predicate. Neither is anything "
-    "with AND, OR or a subquery. If the change cannot be written this way, leave the repair out."
-    % " or ".join(PREDICATE_EXAMPLES))
-
-
-def _registry_lines(registry, meanings: Mapping[str, str]) -> List[str]:
-    """Each registered type with the fields it must carry, then what it means.
+def _registry_lines(registry) -> List[str]:
+    """One line per registered type, naming the fields it must carry.
 
     Read straight out of 1.2's registry rather than written out here, so a type
     added there cannot be silently absent from what the model is told it may
@@ -169,9 +114,8 @@ def _registry_lines(registry, meanings: Mapping[str, str]) -> List[str]:
     shown. Listing the names without their fields would leave the model to
     guess, and every guess comes back as a rejection.
     """
-    return [line for name in sorted(registry)
-            for line in ("  %-34s requires: %s" % (name, ", ".join(registry[name]) or "(none)"),
-                         "      " + meanings[name])]
+    return ["  %-34s requires: %s" % (name, ", ".join(registry[name]) or "(none)")
+            for name in sorted(registry)]
 
 
 # The verifier resolves block fields against split_blocks ids; a clause name or
@@ -184,15 +128,14 @@ BLOCK_FIELD_RULE = (
     "A repair's student_predicate is copied exactly from that block's text.")
 
 
-def _label_rule_lines() -> List[str]:
-    """Each label that can be accepted, and the support it needs.
+def _residual_rule_lines() -> List[str]:
+    """Each Other- label that can be accepted, and the support it needs.
 
-    Read from the acceptance rule itself. Amendment 2 listed the Other- labels
-    after the full Llama run of 2026-12-17 never used one; amendment 3 lists
-    every label with a contract, after the next run never proposed
-    CORRELATION_ERROR, and says what becomes of the labels without one."""
+    Read from the acceptance rule itself (amendment 2): the full Llama run of
+    2026-12-17 never used an Other- label when the prompt named only one, as an
+    example, so the model is now told which residual labels can be accepted."""
     out = []
-    for label, contract in label_rules():
+    for label, contract in residual_rules():
         needs = []
         for obligation in contract.obligations:
             either = " or ".join(sorted(obligation.claim_types))
@@ -201,10 +144,7 @@ def _label_rule_lines() -> List[str]:
             else:
                 either += " claim"
             needs.append("%s (%s)" % (obligation.name, either))
-        out.append("  %-30s needs: %s" % (label, "; ".join(needs)))
-    out.extend(["", "  %s have no rule of their own: they are never shown to the "
-                "student, and a verified repair that discriminates is shown as %s."
-                % (", ".join(unowned_labels()), DOWNGRADED_LABEL)])
+        out.append("  %-26s needs: %s" % (label, "; ".join(needs)))
     return out
 
 
@@ -261,10 +201,10 @@ def build_prompt(bundle, reason: str, complaint: Optional[str] = None) -> str:
     parts.extend("  " + label for label in LABELS)
     parts.extend([
         "",
-        "Labels that can be accepted, and the support each needs:",
+        "Residual labels that can be accepted, and the support each needs:",
         "",
     ])
-    parts.extend(_label_rule_lines())
+    parts.extend(_residual_rule_lines())
     parts.extend([
         "",
         "=== CLAIM TYPES ===",
@@ -272,17 +212,15 @@ def build_prompt(bundle, reason: str, complaint: Optional[str] = None) -> str:
         "Free prose is not a claim and will not be read.",
         "",
     ])
-    parts.extend(_registry_lines(CLAIM_TYPES, CLAIM_MEANINGS))
+    parts.extend(_registry_lines(CLAIM_TYPES))
     parts.extend([
         "",
         "=== REPAIR TYPES ===",
         "If you propose a repair it must be one of these, with its fields:",
         "",
     ])
-    parts.extend(_registry_lines(REPAIR_TYPES, REPAIR_MEANINGS))
+    parts.extend(_registry_lines(REPAIR_TYPES))
     parts.extend([
-        "",
-        PREDICATE_RULE,
         "",
         BLOCK_FIELD_RULE,
         "",
