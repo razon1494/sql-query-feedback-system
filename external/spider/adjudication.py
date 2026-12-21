@@ -34,6 +34,8 @@ instructor's time the design actually costs.
 
 Usage:
     python external/spider/adjudication.py make-sheets --raters 2
+    python external/spider/adjudication.py make-sheets --raters 2 \
+        --sample SAMPLE.json --outdir DIR --series H      # a further set
     python external/spider/adjudication.py agreement --sheets a.csv b.csv
     python external/spider/adjudication.py agreement --sheets a.csv b.csv c.csv
 """
@@ -42,6 +44,7 @@ import re
 import sys
 import csv
 import json
+import random
 import sqlite3
 import argparse
 from collections import Counter, defaultdict
@@ -165,7 +168,7 @@ def _schema_text(sqlite_path: str, queries: Tuple[str, ...] = ()) -> str:
     except Exception:
         return "(schema unavailable)"
     mentioned = {t for t in schema
-                 if any(re.search(r"%s" % re.escape(t), q, re.IGNORECASE)
+                 if any(re.search(r"\b%s\b" % re.escape(t), q, re.IGNORECASE)
                         for q in queries)}
     names = sorted(mentioned) + [t for t in sorted(schema) if t not in mentioned]
     lines = ["%s(%s)" % (t, ", ".join(schema[t])) for t in names[:MAX_SCHEMA_TABLES]]
@@ -245,20 +248,61 @@ SHEET_COLUMNS = ["item_id", "task", "schema", "reference_query",
                  "label", "confidence", "notes"]
 
 
+RUN_ID_FORMAT = "A%03d"          # an item's place in the sample, as in backend/probe.py
+SERIES_BLOCK = 30                # each block of a series covers the families evenly
+SERIES_SEED = 20261221
+
+
+def _series_order(items: List[Dict]) -> List[int]:
+    """Sample positions in sheet order: families mixed, each block balanced.
+
+    A sample lists its families one after another, so a sheet in that order
+    shows a rater thirty cases of one kind in a row. Mixing removes the pattern;
+    balancing each block lets a rater stop at the end of one and still have
+    covered every family equally.
+    """
+    rng = random.Random(SERIES_SEED)
+    by_family: Dict[str, List[int]] = defaultdict(list)
+    for position, item in enumerate(items):
+        by_family[item["family"]].append(position)
+    groups = [rng.sample(group, len(group)) for group in by_family.values()]
+    share = max(1, SERIES_BLOCK // max(1, len(groups)))
+    order: List[int] = []
+    for start in range(0, max(map(len, groups), default=0), share):
+        block = [p for group in groups for p in group[start:start + share]]
+        order.extend(rng.sample(block, len(block)))
+    return order
+
+
 def make_sheets(sample_path: Optional[str] = None, raters: int = 2,
-                outdir: Optional[str] = None) -> Dict[str, Any]:
-    """Write one identical blind sheet per rater, plus a sealed key."""
+                outdir: Optional[str] = None,
+                series: Optional[str] = None) -> Dict[str, Any]:
+    """Write one identical blind sheet per rater, plus a sealed key.
+
+    `series` is the id prefix of a further set, for raters who already have one.
+    Its ids cannot be confused with the first set's, its rows are mixed, and its
+    key, kept in its own folder, gives each item's id in the probe run.
+    """
     sample_path = sample_path or os.path.join(
         _DERIVED_DIR, "residual_sample_dev.json")
     outdir = outdir or _ADJ_DIR
     with open(sample_path, "r", encoding="utf-8") as fh:
         items = json.load(fh)
+    sheet_paths = [os.path.join(outdir, "sheet_rater%d.csv" % r)
+                   for r in range(1, raters + 1)]
+    for path in sheet_paths:
+        if os.path.exists(path):
+            raise FileExistsError("a sheet already exists, and may hold a rater's "
+                                  "labels: %s" % path)
     os.makedirs(outdir, exist_ok=True)
 
+    order = _series_order(items) if series else range(len(items))
+    id_format = series + "%03d" if series else RUN_ID_FORMAT
     rows: List[Dict[str, str]] = []
     key_rows: List[List[str]] = []
-    for i, e in enumerate(items):
-        item_id = "A%03d" % (i + 1)
+    for i, position in enumerate(order):
+        e = items[position]
+        item_id = id_format % (i + 1)
         rows.append({
             "item_id": item_id,
             "task": e["question"],
@@ -271,39 +315,53 @@ def make_sheets(sample_path: Optional[str] = None, raters: int = 2,
         })
         key_rows.append([item_id, e["family"], e["db_id"],
                          ";".join(e.get("detected_keys", [])),
-                         e.get("split", ""), e.get("problem_ref", "")])
+                         e.get("split", ""), e.get("problem_ref", ""),
+                         RUN_ID_FORMAT % (position + 1)])
 
-    written = []
-    for r in range(1, raters + 1):
-        path = os.path.join(outdir, "sheet_rater%d.csv" % r)
-        with open(path, "w", newline="", encoding="utf-8") as fh:
+    for path in sheet_paths:
+        # The byte-order mark is what makes Excel read the accents correctly.
+        with open(path, "w", newline="", encoding="utf-8-sig") as fh:
             w = csv.DictWriter(fh, fieldnames=SHEET_COLUMNS)
             w.writeheader()
             w.writerows(rows)
-        written.append(path)
 
-    key_path = os.path.join(outdir, "answer_key.csv")
+    key_dir = os.path.join(outdir, "sealed_do_not_send") if series else outdir
+    os.makedirs(key_dir, exist_ok=True)
+    key_path = os.path.join(key_dir, "answer_key.csv")
     with open(key_path, "w", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh)
         w.writerow(["item_id", "family", "db_id", "detector_labels",
-                    "split", "problem_ref"])
+                    "split", "problem_ref", "run_item_id"])
         w.writerows(key_rows)
 
     protocol_path = os.path.join(outdir, "PROTOCOL.md")
     with open(protocol_path, "w", encoding="utf-8") as fh:
-        fh.write(_protocol_text(len(rows), raters))
+        fh.write(_protocol_text(len(rows), raters, series))
 
     print("items          : %d" % len(rows))
-    for p in written:
+    for p in sheet_paths:
         print("blind sheet    : %s" % p)
     print("sealed key     : %s   (not to be opened before labelling ends)"
           % key_path)
     print("protocol       : %s" % protocol_path)
-    return {"items": len(rows), "sheets": written, "key": key_path,
+    return {"items": len(rows), "sheets": sheet_paths, "key": key_path,
             "protocol": protocol_path}
 
 
-def _protocol_text(n_items: int, raters: int) -> str:
+def _series_text(series: str) -> str:
+    return """
+## This is a second, separate set
+
+The ids here start with `%s`. The first set's start with `A`, and nothing in it
+needs changing. The labels mean the same as before. Please judge each item on
+its own, without going back to your answers in the first set.
+
+Work from the top. If time is short, stop after item %d or %d and return what
+you have: a finished part is useful on its own.
+""" % (series, SERIES_BLOCK, 2 * SERIES_BLOCK)
+
+
+def _protocol_text(n_items: int, raters: int, series: Optional[str] = None) -> str:
     vocab = "\n".join(
         "- `%s`%s" % (lab, "  — " + LABEL_HELP[lab] if lab in LABEL_HELP else "")
         for lab in LABEL_VOCAB)
@@ -311,7 +369,7 @@ def _protocol_text(n_items: int, raters: int) -> str:
 
 Thank you for agreeing to do this. It is %d items and should take about two to
 three hours. Nothing to install: one spreadsheet, filled in whenever suits you.
-
+%s
 ## What you are being asked
 
 For each item you see a task, the database schema, a reference query, a
@@ -373,9 +431,10 @@ one.
 
 ## Returning the sheet
 
-Send the CSV back with the `label` column filled. Keep the `item_id` values
+Send the CSV back with the `label` column filled. If Excel asks for a format
+when you save, choose "CSV UTF-8". Keep the `item_id` values
 exactly as they are — they are how the sheets are matched up.
-""" % (n_items, vocab, raters)
+""" % (n_items, _series_text(series) if series else "", vocab, raters)
 
 
 # ── agreement ────────────────────────────────────────────────────────────────
@@ -530,11 +589,14 @@ if __name__ == "__main__":
     ms.add_argument("--sample", default=None)
     ms.add_argument("--raters", type=int, default=2)
     ms.add_argument("--outdir", default=None)
+    ms.add_argument("--series", default=None,
+                    help="id prefix of a further set; mixes the rows")
     ag = sub.add_parser("agreement")
     ag.add_argument("--sheets", nargs="+", required=True)
     ag.add_argument("--key", default=os.path.join(_ADJ_DIR, "answer_key.csv"))
     a = ap.parse_args()
     if a.cmd == "make-sheets":
-        make_sheets(sample_path=a.sample, raters=a.raters, outdir=a.outdir)
+        make_sheets(sample_path=a.sample, raters=a.raters, outdir=a.outdir,
+                    series=a.series)
     else:
         agreement_report(a.sheets, key_path=a.key)

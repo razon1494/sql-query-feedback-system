@@ -16,7 +16,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from backend.probe_score import (                                   # noqa: E402
-    ScoreError, agreement, read_sheet, resolve, score,
+    ScoreError, agreement, read_sheet, resolve, score, to_run_ids,
 )
 
 
@@ -48,6 +48,28 @@ def test_a_label_outside_the_rater_vocabulary_is_refused(tmp_path):
     path = _write(tmp_path, "r1.csv", [("A001", "MISSING_WHERE_TYPO")])
     with pytest.raises(ScoreError, match="A001"):
         read_sheet(path)
+
+
+def _key(tmp_path, text):
+    path = tmp_path / "key.csv"
+    path.write_text(text, encoding="utf-8")
+    return str(path)
+
+
+def test_a_series_sheet_is_scored_under_the_runs_item_ids(tmp_path):
+    key = _key(tmp_path, "item_id,run_item_id\nH001,A074\nH002,A003\n")
+    assert to_run_ids({"H001": ("OTHER",)}, key) == {"A074": ("OTHER",)}
+
+
+def test_a_sheet_from_another_set_is_refused_by_the_key(tmp_path):
+    key = _key(tmp_path, "item_id,run_item_id\nH001,A074\n")
+    with pytest.raises(ScoreError, match="A001"):
+        to_run_ids({"A001": ("OTHER",)}, key)
+
+
+def test_a_key_without_run_ids_is_refused(tmp_path):
+    with pytest.raises(ScoreError, match="run_item_id"):
+        to_run_ids({}, _key(tmp_path, "item_id,family\nA001,F3a\n"))
 
 
 def test_agreeing_primaries_resolve_and_disagreements_need_the_third_rater():

@@ -20,7 +20,10 @@ wrong. `other_matches` names the rater labels (for example OTHER) that an
 `Other-*` acceptance is to be scored against instead.
 
     python -m backend.probe_score RUN --rater1 S1.csv --rater2 S2.csv \
-        [--resolution R.csv] [--other-matches OTHER]
+        [--resolution R.csv] [--key KEY.csv] [--other-matches OTHER]
+
+A further set of sheets (`make-sheets --series`) has ids of its own; `--key`
+is the answer key that translates them.
 """
 
 import argparse
@@ -71,6 +74,19 @@ def read_sheet(path: str) -> Dict[str, Labels]:
         if labels:
             sheet[row["item_id"].strip()] = labels
     return sheet
+
+
+def to_run_ids(sheet: Mapping[str, Labels], key_path: str) -> Dict[str, Labels]:
+    """A series sheet's labels, under the item ids the probe run uses."""
+    with open(key_path, newline="", encoding="utf-8-sig") as f:
+        rows = list(csv.DictReader(f))
+    if not rows or not {"item_id", "run_item_id"} <= set(rows[0]):
+        raise ScoreError("%s has no item_id and run_item_id columns" % key_path)
+    run_ids = {row["item_id"]: row["run_item_id"] for row in rows}
+    unknown = sorted(set(sheet) - set(run_ids))
+    if unknown:
+        raise ScoreError("not in the key: %s" % ", ".join(unknown))
+    return {run_ids[item]: labels for item, labels in sheet.items()}
 
 
 def resolve(one: Mapping[str, Labels], two: Mapping[str, Labels],
@@ -192,11 +208,17 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     parser.add_argument("--rater1", required=True)
     parser.add_argument("--rater2", required=True)
     parser.add_argument("--resolution")
+    parser.add_argument("--key", help="answer key of a series of sheets")
     parser.add_argument("--other-matches", default="",
                         help="comma-separated rater labels an Other-* acceptance matches")
     args = parser.parse_args(argv)
-    one, two = read_sheet(args.rater1), read_sheet(args.rater2)
-    resolution = read_sheet(args.resolution) if args.resolution else None
+
+    def load(path: str) -> Dict[str, Labels]:
+        sheet = read_sheet(path)
+        return to_run_ids(sheet, args.key) if args.key else sheet
+
+    one, two = load(args.rater1), load(args.rater2)
+    resolution = load(args.resolution) if args.resolution else None
     gold, unresolved = resolve(one, two, resolution)
     others = [x.strip() for x in args.other_matches.split(",") if x.strip()]
     print(json.dumps({"agreement": agreement(one, two), "unresolved": unresolved,
