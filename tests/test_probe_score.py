@@ -1,13 +1,7 @@
-"""Scoring the Sec. 9 probe (Table tab:feasibility) against adjudicated labels.
-
-The draft's four quantities, per family: recall recovered (accepted diagnoses
-matching the adjudicated label), the false-label rate among acceptances, the
-abstention rate, and abstention precision (abstentions the panel marked
-WRONG_UNDIAGNOSED or AMBIGUOUS). Raters use their own vocabulary
-(PROTOCOL.md); it maps to system labels through DETERMINISTIC_TO_LABEL.
-"""
+"""Scoring the Sec. 9 probe (Table tab:feasibility) by backend/SCORING_RULE.md, 4-5."""
 
 import csv
+import json
 import os
 import sys
 
@@ -15,9 +9,18 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from backend.probe_score import (                                   # noqa: E402
-    ScoreError, agreement, read_sheet, resolve, score, to_run_ids,
+from backend import probe_score                                     # noqa: E402
+from backend.probe_score import score                               # noqa: E402
+from backend.teacher_findings import (                              # noqa: E402
+    AMBIGUOUS, NOT_WRONG, NO_LISTED_CAUSE, OTHER_CAUSE, REFERENCE_FAULT, UNSTATED,
+    ScoreError,
 )
+
+EXTRA = "Other-Extraneous-Join"
+BOUNDARY = "Other-Predicate-Boundary"
+FIX_ONLY = "Other-Candidate-Cause"
+CORRELATION = "CORRELATION_ERROR"
+COUNTS = ("correct", "false_label", "unconfirmed", "fix_only", "no_answer")
 
 
 def _rec(item, family, outcome=None, labels=(), status="decided"):
@@ -25,131 +28,143 @@ def _rec(item, family, outcome=None, labels=(), status="decided"):
             "status": status, "outcome": outcome, "released_labels": list(labels)}
 
 
-def _write(tmp_path, name, rows):
-    path = tmp_path / name
-    with open(path, "w", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=["item_id", "task", "label", "confidence", "notes"])
-        w.writeheader()
-        for item, label in rows:
-            w.writerow({"item_id": item, "task": "t", "label": label,
-                        "confidence": "", "notes": ""})
-    return str(path)
+def _verdict(released, finding):
+    """The one column a single case lands in."""
+    record = _rec("A1", "F3b", "ACCEPT" if released else "REJECT",
+                  [released] if released else [])
+    row = score([record], {"A1": frozenset({finding})})["F3b"]
+    return [name for name in COUNTS if row[name]]
 
 
-# ── reading and resolving sheets ─────────────────────────────────────────────
+# ── the table in section 4 ───────────────────────────────────────────────────
 
-def test_a_sheet_keeps_every_label_in_order_and_skips_blank_rows(tmp_path):
-    path = _write(tmp_path, "r1.csv", [("A001", "MISSING_WHERE; HAVING_vs_WHERE"),
-                                       ("A002", "")])
-    assert read_sheet(path) == {"A001": ("MISSING_WHERE", "HAVING_vs_WHERE")}
-
-
-def test_a_label_outside_the_rater_vocabulary_is_refused(tmp_path):
-    path = _write(tmp_path, "r1.csv", [("A001", "MISSING_WHERE_TYPO")])
-    with pytest.raises(ScoreError, match="A001"):
-        read_sheet(path)
-
-
-def _key(tmp_path, text):
-    path = tmp_path / "key.csv"
-    path.write_text(text, encoding="utf-8")
-    return str(path)
-
-
-def test_a_series_sheet_is_scored_under_the_runs_item_ids(tmp_path):
-    key = _key(tmp_path, "item_id,run_item_id\nH001,A074\nH002,A003\n")
-    assert to_run_ids({"H001": ("OTHER",)}, key) == {"A074": ("OTHER",)}
-
-
-def test_a_sheet_from_another_set_is_refused_by_the_key(tmp_path):
-    key = _key(tmp_path, "item_id,run_item_id\nH001,A074\n")
-    with pytest.raises(ScoreError, match="A001"):
-        to_run_ids({"A001": ("OTHER",)}, key)
+@pytest.mark.parametrize("released,finding,expected", [
+    (CORRELATION, CORRELATION, "correct"),
+    (EXTRA, EXTRA, "correct"),
+    (EXTRA, BOUNDARY, "false_label"),
+    (EXTRA, "JOIN_TYPE_CONFUSION", "false_label"),
+    (EXTRA, OTHER_CAUSE, "false_label"),
+    (BOUNDARY, "MISSING_OR_WEAKENED_PREDICATE", "false_label"),
+    (EXTRA, NO_LISTED_CAUSE, "unconfirmed"),
+    (BOUNDARY, UNSTATED, "unconfirmed"),
+    (CORRELATION, NO_LISTED_CAUSE, "false_label"),
+    (EXTRA, NOT_WRONG, "false_label"),
+    (EXTRA, AMBIGUOUS, "false_label"),
+    (FIX_ONLY, BOUNDARY, "fix_only"),
+    (FIX_ONLY, UNSTATED, "fix_only"),
+    (FIX_ONLY, NOT_WRONG, "false_label"),
+    (FIX_ONLY, AMBIGUOUS, "false_label"),
+    (None, BOUNDARY, "no_answer"),
+    (None, NOT_WRONG, "no_answer"),
+])
+def test_each_cell_of_the_rule(released, finding, expected):
+    assert _verdict(released, finding) == [expected]
 
 
-def test_a_key_without_run_ids_is_refused(tmp_path):
-    with pytest.raises(ScoreError, match="run_item_id"):
-        to_run_ids({}, _key(tmp_path, "item_id,family\nA001,F3a\n"))
+def test_every_released_diagnosis_must_match():
+    record = _rec("A1", "F3a", "ACCEPT", [CORRELATION, "JOIN_TYPE_CONFUSION"])
+    row = score([record], {"A1": frozenset({CORRELATION})})["F3a"]
+    assert row["false_label"] == 1
 
 
-def test_agreeing_primaries_resolve_and_disagreements_need_the_third_rater():
-    one = {"A001": ("MISSING_WHERE",), "A002": ("OTHER",), "A003": ("AMBIGUOUS",)}
-    two = {"A001": ("MISSING_WHERE", "OTHER"), "A002": ("WRONG_UNDIAGNOSED",),
-           "A003": ("AMBIGUOUS",)}
-
-    gold, unresolved = resolve(one, two)
-    assert gold == {"A001": ("MISSING_WHERE",), "A003": ("AMBIGUOUS",)}
-    assert unresolved == ["A002"]
-
-    gold, unresolved = resolve(one, two, {"A002": ("WRONG_UNDIAGNOSED",)})
-    assert gold["A002"] == ("WRONG_UNDIAGNOSED",) and unresolved == []
+def test_a_case_with_a_faulty_reference_is_dropped_and_counted():
+    records = [_rec("A1", "F3c", "ACCEPT", [EXTRA]), _rec("A2", "F3c", "ACCEPT", [EXTRA])]
+    result = score(records, {"A1": frozenset({REFERENCE_FAULT}), "A2": frozenset({EXTRA})})
+    assert result["F3c"]["n"] == 1 and result["dropped"] == 1
 
 
-def test_agreement_reports_raw_agreement_and_kappa_on_primary_labels():
-    one = {"A1": ("MISSING_WHERE",), "A2": ("OTHER",), "A3": ("MISSING_WHERE",),
-           "A4": ("OTHER",)}
-    two = {"A1": ("MISSING_WHERE",), "A2": ("OTHER",), "A3": ("OTHER",),
-           "A4": ("OTHER",)}
-    result = agreement(one, two)
-    assert result["n"] == 4 and result["agree"] == 3
-    assert result["kappa"] == pytest.approx(0.5)
+# ── the numbers in section 5 ─────────────────────────────────────────────────
 
+def test_the_rates_use_the_denominators_the_rule_gives():
+    records = [_rec("A1", "F3b", "ACCEPT", [BOUNDARY]),      # correct
+               _rec("A2", "F3b", "ACCEPT", [BOUNDARY]),      # wrong
+               _rec("A3", "F3b", "ACCEPT", [BOUNDARY]),      # unconfirmed
+               _rec("A4", "F3b", "ACCEPT", [FIX_ONLY]),      # fix only
+               _rec("A5", "F3b", "REJECT")]                  # missed
+    findings = {"A1": frozenset({BOUNDARY}), "A2": frozenset({EXTRA}),
+                "A3": frozenset({UNSTATED}), "A4": frozenset({BOUNDARY}),
+                "A5": frozenset({BOUNDARY})}
 
-# ── the four quantities ──────────────────────────────────────────────────────
+    row = score(records, findings)["F3b"]
 
-def test_a_matching_acceptance_is_recall_and_a_mismatch_is_a_false_label():
-    records = [_rec("A1", "F3b", "ACCEPT", ["MISSING_OR_WEAKENED_PREDICATE"]),
-               _rec("A2", "F3b", "ACCEPT", ["MISSING_OR_WEAKENED_PREDICATE"]),
-               _rec("A3", "F3b", "REJECT")]
-    gold = {"A1": ("MISSING_WHERE",), "A2": ("HAVING_vs_WHERE",), "A3": ("MISSING_WHERE",)}
-
-    row = score(records, gold)["F3b"]
-
-    assert row["n"] == 3 and row["diagnosable"] == 3
-    assert row["correct"] == 1 and row["false_label"] == 1
-    assert row["recall"] == pytest.approx(1 / 3)
+    assert row["n"] == 5 == sum(row[name] for name in COUNTS)
+    assert row["nameable"] == 4
+    assert row["recall"] == pytest.approx(1 / 4)
     assert row["false_label_rate"] == pytest.approx(1 / 2)
+    assert row["false_label_rate_worst"] == pytest.approx(2 / 3)
+    assert row["fix_only_rate"] == pytest.approx(1 / 5)
+    assert row["abstain_rate"] == pytest.approx(1 / 5)
 
 
-def test_any_label_on_a_correct_alternative_is_a_false_label():
-    records = [_rec("A1", "F3c", "ACCEPT", ["JOIN_TYPE_CONFUSION"])]
-    row = score(records, {"A1": ("CORRECT_ALTERNATIVE",)})["F3c"]
-    assert row["false_label"] == 1 and row["diagnosable"] == 0
+def test_a_cause_the_system_has_no_name_for_is_not_in_recall():
+    row = score([_rec("A1", "F3c", "REJECT")], {"A1": frozenset({OTHER_CAUSE})})["F3c"]
+    assert row["nameable"] == 0 and row["recall"] is None
 
 
-def test_every_case_that_releases_no_label_is_an_abstention():
+def test_every_way_of_giving_no_answer_is_an_abstention():
     records = [_rec("A1", "F3a", "REJECT"), _rec("A2", "F3a", "ABSTAIN"),
                _rec("A3", "F3a", status="model_abstained"),
-               _rec("A4", "F3a", "ACCEPT", ["CORRELATION_ERROR"])]
-    gold = {"A1": ("WRONG_UNDIAGNOSED",), "A2": ("AMBIGUOUS",),
-            "A3": ("MISSING_CORRELATED_REF",), "A4": ("MISSING_CORRELATED_REF",)}
+               _rec("A4", "F3a", "ACCEPT", [CORRELATION])]
+    findings = {"A1": frozenset({NO_LISTED_CAUSE}), "A2": frozenset({AMBIGUOUS}),
+                "A3": frozenset({CORRELATION}), "A4": frozenset({CORRELATION})}
 
-    row = score(records, gold)["F3a"]
+    row = score(records, findings)["F3a"]
 
-    assert row["abstained"] == 3
-    assert row["abstain_rate"] == pytest.approx(3 / 4)
+    assert row["no_answer"] == 3
     assert row["abstention_precision"] == pytest.approx(2 / 3)
 
 
-def test_other_labels_are_set_aside_by_default_and_counted_on_request():
-    records = [_rec("A1", "F3c", "ACCEPT", ["Other-Extraneous-Join"])]
-    gold = {"A1": ("OTHER",)}
+@pytest.mark.parametrize("finding", [EXTRA, OTHER_CAUSE, UNSTATED])
+def test_holding_back_a_cause_that_could_be_known_is_not_a_good_abstention(finding):
+    row = score([_rec("A1", "F3c", "REJECT")], {"A1": frozenset({finding})})["F3c"]
+    assert row["abstention_precision"] == 0
 
-    default = score(records, gold)["F3c"]
-    assert default["other_accepted"] == 1
-    assert default["correct"] == default["false_label"] == 0
 
-    counted = score(records, gold, other_matches=("OTHER",))["F3c"]
-    assert counted["correct"] == 1
+def test_rates_without_cases_are_none():
+    row = score([_rec("A1", "F3c", "ACCEPT", [FIX_ONLY])], {"A1": frozenset({EXTRA})})["F3c"]
+    assert row["false_label_rate"] is None and row["abstention_precision"] is None
 
 
 def test_scoring_refuses_an_unfinished_run():
     with pytest.raises(ScoreError, match="error"):
-        score([_rec("A1", "F3a", status="error")], {"A1": ("OTHER",)})
+        score([_rec("A1", "F3a", status="error")], {"A1": frozenset({UNSTATED})})
 
 
-def test_cases_without_an_adjudicated_label_are_counted_not_scored():
+def test_cases_without_a_settled_finding_are_counted_not_scored():
     records = [_rec("A1", "F3a", "REJECT"), _rec("A2", "F3a", "REJECT"),
                {**_rec("", "F3a", "REJECT"), "item_id": None}]
-    result = score(records, {"A1": ("OTHER",)})
-    assert result["F3a"]["n"] == 1 and result["unlabelled"] == 2
+    result = score(records, {"A1": frozenset({UNSTATED})})
+    assert result["F3a"]["n"] == 1 and result["not_scored"] == 2
+
+
+# ── the command ──────────────────────────────────────────────────────────────
+
+def _csv(path, fields, rows):
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        w = csv.writer(f)
+        w.writerow(fields)
+        w.writerows(rows)
+    return str(path)
+
+
+def test_the_command_scores_the_settled_labels_and_each_teacher_alone(
+        tmp_path, monkeypatch, capsys):
+    fields = ["item_id", "label", "notes"]
+    one = _csv(tmp_path / "1.csv", fields, [["H1", "OTHER", "extra table"],
+                                            ["H2", "MISSING_CORRELATED_REF", ""]])
+    two = _csv(tmp_path / "2.csv", fields, [["H1", "WRONG_UNDIAGNOSED", ""],
+                                            ["H2", "AMBIGUOUS", ""]])
+    causes = _csv(tmp_path / "c.csv", ["rater", "item_id", "label", "note", "cause"],
+                  [["1", "H1", "OTHER", "extra table", "EXTRA_JOIN"]])
+    key = _csv(tmp_path / "k.csv", ["item_id", "run_item_id"], [["H1", "A7"], ["H2", "A8"]])
+    records = [_rec("A7", "F3c", "ACCEPT", [EXTRA]), _rec("A8", "F3a", "ACCEPT", [CORRELATION])]
+    monkeypatch.setattr(probe_score, "_cases", lambda path: records)
+
+    probe_score.main(["run.jsonl", "--rater1", one, "--rater2", two,
+                      "--causes", causes, "--key", key])
+
+    out = json.loads(capsys.readouterr().out)
+    assert out["unresolved"] == ["A8"]
+    assert out["settled"]["F3c"]["unconfirmed"] == 1
+    assert out["teacher_1_alone"]["all"]["correct"] == 2
+    assert out["teacher_2_alone"]["F3a"]["false_label"] == 1
